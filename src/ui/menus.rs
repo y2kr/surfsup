@@ -1,715 +1,1820 @@
-use crate::config::GameConfig;
-use crate::game::{format_surf_time, HudSnapshot, UiAction};
+use crate::config::{Backdrop, BindAction, Keybinds, MenuTheme};
+use crate::game::UiAction;
 use crate::level::LevelEntry;
-use crate::persistence::RecordsStore;
-use crate::ui::{
-    rgba, ACCENT_CORAL, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_STEEL, BACKDROP_DIM, BORDER_STRONG,
-    BORDER_SUBTLE, PANEL_BG_SOLID, PANEL_ELEVATED, SCREEN_BG, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
-};
-use egui::{
-    vec2, Align2, Area, Button, CentralPanel, Color32, CornerRadius, Frame, Id, Margin, Order,
-    Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TopBottomPanel, Ui,
-};
+use crate::physics::{MovementRules, TickRate};
+use crate::ui::format_surf_time;
+use crate::ui::fx_tags::{fx, lit};
+use crate::ui::theme::ThemePalette;
+use crate::ui::{PauseTab, SidebarTab, UiState};
+use rune::tok::{TextStyle, space};
+use rune::{Align, Color, Cursor, El, ScrollSpec, col, effect, el, row, text};
 
-pub fn draw_level_select(
-    ctx: &egui::Context,
-    levels: &[LevelEntry],
-    records: &RecordsStore,
-    config: &mut GameConfig,
-) -> (UiAction, bool) {
-    let mut action = UiAction::None;
-    let mut config_changed = false;
+const FONT_BRAND: TextStyle = TextStyle::new(25.0, 700.0).tracking(1.6);
+const FONT_SUBTITLE: TextStyle = TextStyle::new(10.5, 500.0).mono().tracking(0.8);
+const FONT_SECTION: TextStyle = TextStyle::new(11.0, 600.0).tracking(1.1);
+fn course_title(p: ThemePalette) -> TextStyle {
+    let title = TextStyle::new(p.title_size, 600.0).tracking(0.3);
+    if p.mono_headings { title.mono() } else { title }
+}
+const FONT_CARD_AUTHOR: TextStyle = TextStyle::new(10.5, 500.0).mono().tracking(0.5);
+const FONT_CARD_DESC: TextStyle = TextStyle::new(12.5, 400.0).lh(18.0);
+const FONT_STAT_LABEL: TextStyle = TextStyle::new(9.5, 600.0).tracking(0.9);
+const FONT_STAT_VALUE: TextStyle = TextStyle::new(16.0, 700.0).mono();
+const FONT_STAT_META: TextStyle = TextStyle::new(10.5, 500.0).mono();
+const FONT_BUTTON: TextStyle = TextStyle::new(11.5, 700.0).tracking(0.8);
+const FONT_LABEL: TextStyle = TextStyle::new(12.0, 500.0);
+const FONT_SMALL_MONO: TextStyle = TextStyle::new(11.0, 500.0).mono();
+const FONT_BIND_KEY: TextStyle = TextStyle::new(10.5, 700.0).mono().tracking(0.4);
+const FONT_MODAL_TITLE: TextStyle = TextStyle::new(22.0, 700.0).tracking(1.0);
+const FONT_CHIP: TextStyle = TextStyle::new(11.0, 600.0);
 
-    let drawer_id = Id::new("level_select_settings_open");
-    let mut settings_open = ctx.data_mut(|d| *d.get_temp_mut_or(drawer_id, true));
-
-    TopBottomPanel::top("level_select_header")
-        .frame(
-            Frame::NONE
-                .fill(Color32::from_rgb(10, 13, 18))
-                .inner_margin(Margin {
-                    left: 36,
-                    right: 36,
-                    top: 24,
-                    bottom: 18,
-                }),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(
-                        RichText::new("SURFSUP")
-                            .size(34.0)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-                    let (rule_rect, _) = ui.allocate_exact_size(vec2(72.0, 2.0), Sense::hover());
-                    ui.painter()
-                        .rect_filled(rule_rect, CornerRadius::ZERO, ACCENT_GOLD);
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new("66-TICK SOURCE MOVEMENT ENGINE")
-                            .size(11.0)
-                            .monospace()
-                            .strong()
-                            .color(TEXT_SECONDARY),
-                    );
-                });
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let toggle_label = if settings_open {
-                        "HIDE SETTINGS"
-                    } else {
-                        "SETTINGS"
-                    };
-                    if bf1_secondary_button(ui, toggle_label, vec2(128.0, 34.0)).clicked() {
-                        settings_open = !settings_open;
-                    }
-                });
-            });
-
-            let rect = ui.max_rect();
-            ui.painter().line_segment(
-                [
-                    Pos2::new(rect.left() - 36.0, rect.bottom() + 18.0),
-                    Pos2::new(rect.right() + 36.0, rect.bottom() + 18.0),
-                ],
-                Stroke::new(1.0_f32, BORDER_SUBTLE),
-            );
-        });
-
-    TopBottomPanel::bottom("level_select_footer")
-        .frame(
-            Frame::NONE
-                .fill(Color32::from_rgb(10, 13, 18))
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .inner_margin(Margin::symmetric(36, 14)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if bf1_secondary_button(ui, "RESCAN LEVELS/", vec2(148.0, 34.0)).clicked() {
-                    action = UiAction::RefreshLevels;
-                }
-
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new("DROP .MAP FILES INTO LEVELS/ TO ADD COURSES")
-                        .size(10.5)
-                        .monospace()
-                        .color(TEXT_MUTED),
-                );
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if bf1_danger_button(ui, "QUIT", vec2(96.0, 34.0)).clicked() {
-                        action = UiAction::QuitApp;
-                    }
-                });
-            });
-        });
-
-    CentralPanel::default()
-        .frame(
-            Frame::NONE
-                .fill(SCREEN_BG)
-                .inner_margin(Margin::symmetric(36, 24)),
-        )
-        .show(ctx, |ui| {
-            let total_w = ui.available_width();
-            let show_drawer = settings_open && total_w >= 720.0;
-            let drawer_w = 310.0;
-            let gap = 24.0;
-            let list_w = if show_drawer {
-                (total_w - drawer_w - gap).max(320.0)
-            } else {
-                total_w
-            };
-
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    vec2(list_w, ui.available_height()),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("SELECT COURSE")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(ACCENT_GOLD),
-                            );
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(format!("{} AVAILABLE", levels.len()))
-                                    .size(11.0)
-                                    .monospace()
-                                    .color(TEXT_MUTED),
-                            );
-                        });
-                        ui.add_space(10.0);
-
-                        ScrollArea::vertical()
-                            .id_salt("level_list_scroll")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if levels.is_empty() {
-                                    Frame::NONE
-                                        .fill(PANEL_BG_SOLID)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                        .corner_radius(CornerRadius::ZERO)
-                                        .inner_margin(Margin::same(24))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.label(
-                                                RichText::new("NO .MAP COURSES FOUND")
-                                                    .size(15.0)
-                                                    .strong()
-                                                    .color(TEXT_PRIMARY),
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                RichText::new(
-                                                    "Add TrenchBroom / Quake .map files to the levels/ directory and click RESCAN LEVELS/.",
-                                                )
-                                                .size(12.0)
-                                                .color(TEXT_SECONDARY),
-                                            );
-                                        });
-                                } else {
-                                    for entry in levels {
-                                        if let Some(selected) =
-                                            draw_level_card(ui, entry, records)
-                                        {
-                                            action = selected;
-                                        }
-                                        ui.add_space(10.0);
-                                    }
-                                }
-                            });
-                    },
-                );
-
-                if show_drawer {
-                    ui.add_space(gap);
-                    ui.allocate_ui_with_layout(
-                        vec2(drawer_w, ui.available_height()),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            Frame::NONE
-                                .fill(PANEL_BG_SOLID)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .corner_radius(CornerRadius::ZERO)
-                                .inner_margin(Margin::same(18))
-                                .show(ui, |ui| {
-                                    ui.set_width(drawer_w - 36.0);
-                                    ui.label(
-                                        RichText::new("QUICK SETTINGS")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(ACCENT_GOLD),
-                                    );
-                                    ui.add_space(12.0);
-                                    if draw_controls_sliders(ui, config, 175.0) {
-                                        config_changed = true;
-                                    }
-                                    ui.add_space(14.0);
-                                    draw_divider(ui);
-                                    ui.add_space(10.0);
-                                    ui.label(
-                                        RichText::new("CONTROLS")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(TEXT_SECONDARY),
-                                    );
-                                    ui.add_space(4.0);
-                                    draw_keybind_row(ui, "A / D", "STRAFE INTO RAMP");
-                                    draw_keybind_row(ui, "Q / E", "LEFT / RIGHT TURNBINDS");
-                                    draw_keybind_row(ui, "SPACE", "AUTO-BHOP JUMP");
-                                    draw_keybind_row(ui, "CTRL", "CROUCH");
-                                    draw_keybind_row(ui, "R", "INSTANT RESTART");
-                                    draw_keybind_row(ui, "ESC", "PAUSE & HUD SETTINGS");
-                                });
-                        },
-                    );
-                }
-            });
-        });
-
-    ctx.data_mut(|d| d.insert_temp(drawer_id, settings_open));
-    (action, config_changed)
+#[inline]
+fn apply_corners(el: El, radius: f32, p: ThemePalette) -> El {
+    let el = el.radius(radius);
+    if p.continuous_corners && radius > 0.0 {
+        el.continuous_corners()
+    } else {
+        el
+    }
 }
 
-fn draw_level_card(
-    ui: &mut Ui,
-    entry: &LevelEntry,
-    records: &RecordsStore,
-) -> Option<UiAction> {
-    let mut triggered = None;
-    let rec = records.levels.get(&entry.id);
-    let accent = if rec.is_some() {
-        ACCENT_GOLD
+#[inline]
+fn apply_border(el: El, width: f32, color: Color, p: ThemePalette, gradient: bool) -> El {
+    if gradient && p.gradient_border {
+        el.border_gradient(width, p.border_top, p.border_bottom)
     } else {
-        ACCENT_STEEL
+        el.border(width, color)
+    }
+}
+
+#[inline]
+fn apply_tactile(mut el: El, p: ThemePalette) -> El {
+    el = el.motion(p.spring);
+    if (p.hover_scale - 1.0).abs() > 0.001 {
+        el = el.hover_scale(p.hover_scale);
+    }
+    if (p.press_scale - 1.0).abs() > 0.001 {
+        el = el.press_scale(p.press_scale);
+    }
+    if p.press_offset_y.abs() > 0.001 {
+        el = el.press_offset(0.0, p.press_offset_y);
+    }
+    el
+}
+
+pub fn level_select_view(s: &UiState, p: ThemePalette, hair: f32, width: f32) -> El {
+    let stroke = p.stroke(hair);
+
+    let mut cards = col().key("course-cards").w_full().gap(p.card_gap);
+    if s.levels.is_empty() {
+        let mut empty = col()
+            .key("empty-levels")
+            .w_full()
+            .padding(28.0)
+            .gap(8.0)
+            .fill(p.surface)
+            .border(stroke, p.border)
+            .child(text("NO COURSES FOUND").font(course_title(p)).color(p.text))
+            .child(
+                text("Add TrenchBroom / Quake .map files to the levels/ folder and click Refresh.")
+                    .w_full()
+                    .wrap()
+                    .font(FONT_CARD_DESC)
+                    .color(p.text_secondary),
+            );
+        empty = apply_corners(empty, p.radius_card, p);
+        cards = cards.child(empty);
+    } else {
+        for (idx, entry) in s.levels.iter().enumerate() {
+            cards = cards.child(course_card(s, entry, idx, p, hair));
+        }
+    }
+
+    let left_col = col()
+        .key("courses-pane")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .gap(12.0)
+        .child(
+            row()
+                .key("courses-header")
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    row()
+                        .key("courses-title-group")
+                        .px(10.0)
+                        .py(5.0)
+                        .radius(p.radius_control.min(10.))
+                        .fill(p.bg_header.alpha(0.94))
+                        .center_y()
+                        .gap(10.0)
+                        .child(text("SELECT COURSE").font(FONT_SECTION).color(p.accent))
+                        .child(apply_corners(
+                            el().key("course-count-pill")
+                                .px(8.0)
+                                .py(3.0)
+                                .fill(p.surface_elevated)
+                                .border(stroke, p.border)
+                                .child(
+                                    text(format!("{} AVAILABLE", s.levels.len()))
+                                        .font(FONT_STAT_LABEL)
+                                        .color(p.text_secondary),
+                                ),
+                            p.radius_pill,
+                            p,
+                        )),
+                )
+                .child(secondary_button(
+                    "refresh-btn",
+                    "REFRESH",
+                    88.0,
+                    30.0,
+                    p,
+                    hair,
+                    |s| {
+                        s.pending_action = UiAction::RefreshLevels;
+                    },
+                )),
+        )
+        .child(
+            col()
+                .key("courses-scroll")
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .px(if p.theme == MenuTheme::NeonOverdrive {
+                    12.0
+                } else {
+                    4.0
+                })
+                .py(if p.theme == MenuTheme::NeonOverdrive {
+                    8.0
+                } else {
+                    4.0
+                })
+                .pb(14.0)
+                .child(cards),
+        );
+
+    let mut body = row()
+        .key("menu-body")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .px(28.0)
+        .py(18.0)
+        .gap(22.0);
+
+    if s.admin_open
+        && s.sidebar_tab == SidebarTab::Tune
+        && width >= super::admin::PREVIEW_WIDTH
+        && s.preview != super::admin::Preview::Courses
+    {
+        body = body.child(super::admin::run_preview(s, p, hair));
+    } else if !s.admin_open || width >= 980.0 {
+        body = body.child(left_col);
+    }
+    if s.admin_open {
+        body = body.child(super::admin::panel(s, p, hair, width));
+    }
+
+    let mut screen = col()
+        .key("level-select-screen")
+        .w_full()
+        .h_full()
+        .fill(p.bg);
+
+    // Theme-specific full-screen Rune FX animated/procedural backdrop
+    screen = add_screen_backdrop_fx(screen, p);
+
+    screen.child(top_header(s, p, hair)).child(body)
+}
+
+fn add_screen_backdrop_fx(mut screen: El, p: ThemePalette) -> El {
+    use Backdrop::*;
+    if p.backdrop_strength == 0.0 {
+        return screen;
+    }
+    let layer = |kind, data| {
+        effect(kind)
+            .key(format!("backdrop-{kind}"))
+            .effect_data(data)
+            .effect_backdrop(kind == fx::FLUTED_GLASS)
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .inert()
+            .dim(p.backdrop_strength)
+    };
+    match p.backdrop {
+        Solid => {}
+        Steel => screen = screen.child(layer(fx::GRAIN_GRADIENT, [3.0, 0.14, 0.0, 0.0])),
+        Aurora => {
+            screen = screen.child(layer(fx::MESH_GRADIENT, [0.0, 0.28, 3.0, 0.16]));
+            screen = screen.child(layer(fx::AURORA, [0.42, 0.24, 150.0, 56.0]));
+        }
+        Grain => screen = screen.child(layer(fx::GRAIN, [0.022, 0.0, 0.0, 0.0])),
+        Halo => screen = screen.child(layer(fx::GRAIN_GRADIENT, [1.0, 0.22, 0.0, 0.0])),
+        Dither => screen = screen.child(layer(fx::DITHER, [0.0, 3.0, 1.15, 0.14])),
+        Ember => screen = screen.child(layer(fx::GRAIN_GRADIENT, [0.0, 0.30, 1.05, 0.0])),
+        Waves => screen = screen.child(layer(fx::WAVE, [0.0; 4])),
+        Dunes => screen = screen.child(layer(fx::WAVE, [1.0, 0.0, 0.0, 0.0])),
+        Marble => screen = screen.child(layer(fx::SWIRL, [1.0, 0.0, 0.0, 0.0])),
+        Swirl => screen = screen.child(layer(fx::SWIRL, [0.0; 4])),
+        StainedGlass => screen = screen.child(layer(fx::VORONOI, [1.0, 82.0, 0.0, 0.0])),
+        Cells => screen = screen.child(layer(fx::VORONOI, [0.0, 68.0, 0.0, 0.0])),
+        Metaballs => screen = screen.child(layer(fx::METABALLS, [1.0, 7.0, 0.38, 0.85])),
+        Dusk => screen = screen.child(layer(fx::MESH_GRADIENT, [1.0, 0.18, 8.0, 0.22])),
+        Orchid => screen = screen.child(layer(fx::MESH_GRADIENT, [2.0, 0.44, 5.0, 0.34])),
+        Lagoon => screen = screen.child(layer(fx::MESH_GRADIENT, [4.0, 0.16, 2.0, 0.25])),
+        Sweep => screen = screen.child(layer(fx::GRAIN_GRADIENT, [2.0, 0.18, 0.0, 0.0])),
+        Halftone => screen = screen.child(layer(fx::HALFTONE, [6.0, 0.78, 8.0, 7.0])),
+        Blueprint => screen = screen.child(layer(fx::HALFTONE, [12.0, 0.0, 14.0, 12.0])),
+        RoseMetal => screen = screen.child(layer(fx::LIQUID_METAL, [2.0, 0.0, 0.6, 0.0])),
+        FlutedGlass => {
+            screen = screen.child(layer(fx::WAVE, [1.0, 0.0, 0.0, 0.0]));
+            screen = screen.child(layer(fx::FLUTED_GLASS, [24.0, 12.0, 0.25, 0.24]));
+        }
+    }
+    screen
+}
+
+fn movement_picker(s: &UiState, p: ThemePalette, hair: f32) -> El {
+    let rules = s.config.movement_rules;
+    let rate = s.config.tick_rate;
+    let option = |key: &'static str, label: &'static str, selected: bool| {
+        apply_corners(
+            el().key(key)
+                .px(11.0)
+                .py(7.0)
+                .cursor(Cursor::Pointer)
+                .fill(if selected { p.accent } else { p.surface })
+                .hover(if selected { p.accent } else { p.surface_hover })
+                .child(text(label).font(FONT_CHIP).color(if selected {
+                    p.accent_text
+                } else {
+                    p.text_secondary
+                })),
+            p.radius_control.min(8.0),
+            p,
+        )
+    };
+    let group = |key: &'static str| {
+        apply_corners(
+            row()
+                .key(key)
+                .gap(2.0)
+                .padding(3.0)
+                .fill(p.surface)
+                .border(p.stroke(hair), p.border),
+            p.radius_control.min(10.0),
+            p,
+        )
+    };
+    let mut modes = group("movement-rules");
+    for (mode, label) in [
+        (MovementRules::Local, "Local"),
+        (MovementRules::Surf, "Surf + auto-bhop"),
+    ] {
+        modes = modes.child(option(label, label, rules == mode).on_press(
+            move |s: &mut UiState| {
+                s.config.movement_rules = mode;
+                s.config_dirty = true;
+            },
+        ));
+    }
+    let mut rates = group("movement-rate");
+    for tick in TickRate::ALL {
+        rates = rates.child(option(tick.label(), tick.label(), rate == tick).on_press(
+            move |s: &mut UiState| {
+                s.config.tick_rate = tick;
+                s.config_dirty = true;
+            },
+        ));
+    }
+    row()
+        .key("movement-picker")
+        .gap(10.0)
+        .center_y()
+        .child(modes)
+        .child(rates)
+}
+
+fn top_header(s: &UiState, p: ThemePalette, hair: f32) -> El {
+    let stroke = p.stroke(hair);
+
+    // Theme-flavored brand emblem accent next to SURFSUP
+    let brand_accent = match p.theme {
+        MenuTheme::LiquidMetal => effect(fx::LIQUID_METAL)
+            .key("brand-metal-capsule")
+            .effect_data([0.0, 0.0, 0.85, 1.0])
+            .size(48.0, 12.0)
+            .radius(6.0)
+            .inert(),
+        MenuTheme::SolarEmber => effect(fx::METABALLS)
+            .key("brand-metaball-capsule")
+            .effect_data([0.0, 4.0, 0.5, 0.65])
+            .size(48.0, 12.0)
+            .radius(6.0)
+            .inert(),
+        MenuTheme::NeonOverdrive => el()
+            .key("brand-neon-bar")
+            .size(40.0, 4.0)
+            .radius(2.0)
+            .fill(p.accent_secondary)
+            .child(
+                effect(fx::GLOW)
+                    .key("brand-neon-glow")
+                    .effect_data([1.0, 1.0, 1.15, 10.0])
+                    .effect_bleed(12.0)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .inert(),
+            ),
+        _ => el()
+            .key("brand-bar")
+            .size(34.0, 3.0)
+            .radius(if p.radius_pill == 0.0 { 0.0 } else { 2.0 })
+            .fill(p.accent),
     };
 
-    let card_frame = Frame::NONE
-        .fill(PANEL_BG_SOLID)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(Margin {
-            left: 20,
-            right: 18,
-            top: 14,
-            bottom: 14,
-        });
+    let mut header_wrap = col().key("top-header-wrap").w_full().fill(p.bg_header);
 
-    let inner = card_frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.label(
-                    RichText::new(entry.name.to_ascii_uppercase())
-                        .size(17.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(format!("BY {}", entry.author.to_ascii_uppercase()))
-                        .size(10.5)
-                        .monospace()
-                        .color(TEXT_SECONDARY),
-                );
-                if !entry.description.is_empty() {
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(&entry.description)
-                            .size(12.0)
-                            .color(TEXT_MUTED),
+    if p.card_blur > 0.0 {
+        header_wrap = header_wrap.backdrop_blur(p.card_blur);
+    }
+    if p.theme == MenuTheme::StudioLight {
+        header_wrap = header_wrap.mark(lit::HEADER);
+    }
+
+    let divider = match p.theme {
+        MenuTheme::LiquidMetal => effect(fx::LIQUID_METAL)
+            .key("header-metal-div")
+            .effect_data([4.0, 0.0, 0.6, 0.0])
+            .w_full()
+            .h(2.0)
+            .inert(),
+        MenuTheme::NeonOverdrive => el()
+            .key("header-neon-div")
+            .w_full()
+            .h(2.0)
+            .fill(p.accent_secondary.alpha(0.65))
+            .child(
+                effect(fx::ELECTRIC)
+                    .key("header-elec-div")
+                    .effect_data([0.75, 2.5, 1.0, 1.0])
+                    .effect_bleed(8.0)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .inert(),
+            ),
+        _ => el().key("header-divider").w_full().h(stroke).fill(p.border),
+    };
+
+    header_wrap
+        .child(
+            row()
+                .key("top-header")
+                .w_full()
+                .px(28.0)
+                .py(14.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .key("brand")
+                        .gap(3.0)
+                        .shrink_by(0.0)
+                        .child(
+                            row()
+                                .key("brand-row")
+                                .center_y()
+                                .gap(10.0)
+                                .child(text("SURFSUP").font(FONT_BRAND).color(p.text))
+                                .child(brand_accent),
+                        )
+                        .child(
+                            text(format!(
+                                "{}  /  {} AIR ACCELERATION",
+                                s.config.tick_rate.label(),
+                                s.config
+                                    .movement_rules
+                                    .air_acceleration(s.config.tick_rate.interval())
+                            ))
+                            .font(FONT_SUBTITLE)
+                            .color(p.text_secondary),
+                        ),
+                )
+                .child(movement_picker(s, p, hair)),
+        )
+        .child(divider)
+}
+
+fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hair: f32) -> El {
+    let stroke = p.stroke(hair);
+    let key = s
+        .config
+        .movement_rules
+        .record_key(&entry.id, s.config.tick_rate);
+    let rec = s.records.levels.get(&key);
+    let has_record = rec.is_some();
+    let stripe_color = if has_record {
+        p.accent
+    } else {
+        p.accent_secondary
+    };
+    let path = entry.path.clone();
+
+    let stats_col = match rec {
+        Some(r) => {
+            let mut sc = col().key("stats").w(168.0).shrink_by(0.0).gap(3.0);
+            // SolarEmber: subtle breathing pulse UNDER completed PB stats so numbers stay razor-sharp
+            if p.theme == MenuTheme::SolarEmber {
+                sc = sc
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(12.0)
+                    .fill(p.surface_elevated)
+                    .border(hair, p.accent.alpha(0.35))
+                    .child(
+                        effect(fx::PULSE)
+                            .key(format!("ember-pulse-{idx}"))
+                            .effect_data([0.0, 11.0, 3.0, 14.0])
+                            .effect_bleed(14.0)
+                            .absolute(0.0, 0.0)
+                            .w_full()
+                            .h_full()
+                            .radius(12.0)
+                            .inert(),
                     );
-                }
-            });
+            }
+            sc.child(
+                text("PERSONAL BEST")
+                    .font(FONT_STAT_LABEL)
+                    .color(p.text_muted),
+            )
+            .child(
+                text(format_surf_time(r.best_time_secs))
+                    .font(FONT_STAT_VALUE)
+                    .color(p.accent),
+            )
+            .child(
+                text(format!(
+                    "{} RUNS  •  PEAK {:.0}",
+                    r.completions, r.best_peak_speed
+                ))
+                .font(FONT_STAT_META)
+                .color(p.text_secondary),
+            )
+        }
+        None => col()
+            .key("stats")
+            .w(168.0)
+            .shrink_by(0.0)
+            .gap(3.0)
+            .child(
+                text("PERSONAL BEST")
+                    .font(FONT_STAT_LABEL)
+                    .color(p.text_muted),
+            )
+            .child(text("NO RECORD").font(FONT_STAT_VALUE).color(p.text_muted))
+            .child(text("0 RUNS").font(FONT_STAT_META).color(p.text_muted)),
+    };
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if bf1_primary_button(ui, "LAUNCH", vec2(104.0, 36.0)).clicked() {
-                    triggered = Some(UiAction::SelectLevel(entry.path.clone()));
-                }
+    let mut info_col = col()
+        .key("info")
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(
+            text(entry.name.to_ascii_uppercase())
+                .w_full()
+                .wrap()
+                .font(course_title(p))
+                .color(p.text),
+        )
+        .child(
+            text(format!("BY {}", entry.author.to_ascii_uppercase()))
+                .font(FONT_CARD_AUTHOR)
+                .color(p.text_secondary),
+        );
 
-                ui.add_space(18.0);
-
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    match rec {
-                        Some(r) => {
-                            ui.label(
-                                RichText::new("PERSONAL BEST")
-                                    .size(9.5)
-                                    .strong()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new(format_surf_time(r.best_time_secs))
-                                    .size(16.0)
-                                    .monospace()
-                                    .strong()
-                                    .color(ACCENT_GOLD),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} RUNS  •  PEAK {:.0}",
-                                    r.completions, r.best_peak_speed
-                                ))
-                                .size(10.0)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                            );
-                        }
-                        None => {
-                            ui.label(
-                                RichText::new("PERSONAL BEST")
-                                    .size(9.5)
-                                    .strong()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new("NO RECORD")
-                                    .size(13.0)
-                                    .monospace()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new("0 RUNS")
-                                    .size(10.0)
-                                    .monospace()
-                                    .color(TEXT_MUTED),
-                            );
-                        }
-                    }
-                });
-            });
-        });
-    });
-
-    let rect = inner.response.rect;
-    let stripe = Rect::from_min_max(rect.min, Pos2::new(rect.left() + 3.0, rect.bottom()));
-    ui.painter()
-        .rect_filled(stripe, CornerRadius::ZERO, accent);
-
-    if ui.rect_contains_pointer(rect) {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0_f32, BORDER_STRONG),
-            StrokeKind::Inside,
+    if !entry.description.is_empty() {
+        info_col = info_col.child(
+            text(entry.description.clone())
+                .w_full()
+                .wrap()
+                .font(FONT_CARD_DESC)
+                .color(p.text_muted)
+                .mt(2.0),
         );
     }
 
-    triggered
-}
+    let stripe: El = match p.theme {
+        MenuTheme::LiquidMetal => effect(fx::LIQUID_METAL)
+            .key("accent-metal-stripe")
+            .effect_data([if has_record { 1.0 } else { 0.0 }, 0.0, 0.8, 0.0])
+            .w(6.0)
+            .shrink_by(0.0)
+            .h_full()
+            .inert(),
+        MenuTheme::RetroDither => effect(fx::HALFTONE)
+            .key("accent-halftone-stripe")
+            .effect_data([4.5, 0.785, 4.0, 13.0])
+            .w(12.0)
+            .shrink_by(0.0)
+            .h_full()
+            .inert(),
+        _ => el()
+            .key("accent-stripe")
+            .w(4.0)
+            .shrink_by(0.0)
+            .h_full()
+            .fill(stripe_color),
+    };
 
-pub fn draw_pause_menu(
-    ctx: &egui::Context,
-    hud_snapshot: Option<&HudSnapshot>,
-    config: &mut GameConfig,
-) -> (UiAction, bool) {
-    let mut action = UiAction::None;
-    let mut config_changed = false;
+    let mut card = row()
+        .key(format!("course-card-{idx}"))
+        .w_full()
+        .fill(p.surface)
+        .hover(p.surface_hover.alpha(p.surface.a))
+        .shadow(1.0, 4.0, p.shadow)
+        .motion(p.spring);
 
-    let screen_rect = ctx.screen_rect();
-    Area::new(Id::new("pause_backdrop"))
-        .fixed_pos(screen_rect.min)
-        .order(Order::Middle)
-        .interactable(true)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
-            ui.painter()
-                .rect_filled(rect, CornerRadius::ZERO, BACKDROP_DIM);
-        });
+    card = apply_corners(card, p.radius_card, p);
+    card = apply_border(card, stroke, p.border, p, true);
 
-    Area::new(Id::new("pause_overlay_panel"))
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .order(Order::Foreground)
-        .show(ctx, |ui| {
-            let panel_w = (screen_rect.width() - 64.0).clamp(560.0, 820.0);
+    if p.theme == MenuTheme::StudioLight {
+        card = card.mark(lit::CARD);
+    }
 
-            let response = Frame::NONE
-                .fill(PANEL_BG_SOLID)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::ZERO)
-                .inner_margin(Margin::same(24))
-                .show(ui, |ui| {
-                    ui.set_width(panel_w);
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("PAUSED")
-                                .size(24.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        if let Some(snap) = hud_snapshot {
-                            ui.add_space(10.0);
-                            ui.label(RichText::new("|").size(18.0).color(TEXT_MUTED));
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(snap.level_name.to_ascii_uppercase())
-                                    .size(13.0)
-                                    .strong()
-                                    .color(ACCENT_GOLD),
-                            );
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new("[ESC] RESUME")
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(TEXT_MUTED),
-                            );
-                        });
-                    });
-
-                    ui.add_space(12.0);
-                    draw_divider(ui);
-                    ui.add_space(16.0);
-
-                    let left_w = 210.0;
-                    let right_w = (panel_w - left_w - 36.0).max(300.0);
-
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            vec2(left_w, 330.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 8.0;
-                                ui.label(
-                                    RichText::new("SESSION")
-                                        .size(10.5)
-                                        .strong()
-                                        .color(TEXT_SECONDARY),
-                                );
-                                ui.add_space(2.0);
-
-                                if bf1_primary_button(ui, "RESUME  [ESC]", vec2(left_w, 38.0))
-                                    .clicked()
-                                {
-                                    action = UiAction::ResumeGame;
-                                }
-                                if bf1_secondary_button(
-                                    ui,
-                                    "RESTART RUN  [R]",
-                                    vec2(left_w, 36.0),
-                                )
-                                .clicked()
-                                {
-                                    action = UiAction::RestartRun;
-                                }
-                                if bf1_secondary_button(ui, "LEVEL SELECT", vec2(left_w, 36.0))
-                                    .clicked()
-                                {
-                                    action = UiAction::ReturnToLevelSelect;
-                                }
-
-                                ui.add_space(28.0);
-                                draw_divider(ui);
-                                ui.add_space(8.0);
-
-                                if bf1_danger_button(ui, "QUIT", vec2(left_w, 34.0)).clicked() {
-                                    action = UiAction::QuitApp;
-                                }
-                            },
-                        );
-
-                        ui.add_space(16.0);
-                        let (sep_rect, _) = ui.allocate_exact_size(vec2(1.0, 330.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(sep_rect, CornerRadius::ZERO, BORDER_SUBTLE);
-                        ui.add_space(16.0);
-
-                        ui.allocate_ui_with_layout(
-                            vec2(right_w, 330.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.label(
-                                    RichText::new("CONTROLS & CAMERA")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(ACCENT_GOLD),
-                                );
-                                ui.add_space(8.0);
-                                if draw_controls_sliders(ui, config, (right_w - 170.0).max(160.0)) {
-                                    config_changed = true;
-                                }
-
-                                ui.add_space(14.0);
-                                draw_divider(ui);
-                                ui.add_space(12.0);
-
-                                ui.label(
-                                    RichText::new("CLASSIC SURF HUD")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(ACCENT_GOLD),
-                                );
-                                ui.add_space(8.0);
-
-                                ui.columns(2, |cols| {
-                                    cols[0].spacing_mut().item_spacing.y = 6.0;
-                                    cols[1].spacing_mut().item_spacing.y = 6.0;
-
-                                    if hud_toggle(
-                                        &mut cols[0],
-                                        &mut config.hud.show_timer,
-                                        "RUN TIMER",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                    if hud_toggle(
-                                        &mut cols[0],
-                                        &mut config.hud.show_zone_badge,
-                                        "ZONE STATUS BADGE",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                    if hud_toggle(
-                                        &mut cols[0],
-                                        &mut config.hud.show_pb_delta,
-                                        "PERSONAL BEST & DELTA",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                    if hud_toggle(
-                                        &mut cols[0],
-                                        &mut config.hud.show_speedometer,
-                                        "SPEEDOMETER",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                    if hud_toggle(
-                                        &mut cols[0],
-                                        &mut config.hud.show_peak_speed,
-                                        "PEAK SPEED",
-                                    ) {
-                                        config_changed = true;
-                                    }
-
-                                    if hud_toggle(
-                                        &mut cols[1],
-                                        &mut config.hud.show_strafe_sync,
-                                        "STRAFE SYNC %",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                    if hud_toggle(
-                                        &mut cols[1],
-                                        &mut config.hud.show_keypresses,
-                                        "KEYPRESS VISUALIZER",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                    if hud_toggle(
-                                        &mut cols[1],
-                                        &mut config.hud.show_crosshair,
-                                        "CENTER CROSSHAIR",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                    if hud_toggle(
-                                        &mut cols[1],
-                                        &mut config.hud.show_surf_guide,
-                                        "HOW TO SURF GUIDE",
-                                    ) {
-                                        config_changed = true;
-                                    }
-                                });
-                            },
-                        );
-                    });
-                });
-
-            let rect = response.response.rect;
-            let top_accent = Rect::from_min_max(
-                rect.min,
-                Pos2::new(rect.right(), rect.top() + 2.0),
+    // Card-level backdrop / surface FX layers (drawn UNDER card text & controls)
+    if p.card_blur > 0.0 {
+        card = card.backdrop_blur(p.card_blur);
+    }
+    match p.theme {
+        MenuTheme::LiquidGlass => {
+            card = card.child(
+                effect(fx::LENS)
+                    .key(format!("glass-card-lens-{idx}"))
+                    .dim((p.surface.a / 0.42).min(1.0))
+                    .effect_data([0.52, 14.0, 0.16, 0.50])
+                    .effect_backdrop(true)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
             );
-            ui.painter()
-                .rect_filled(top_accent, CornerRadius::ZERO, ACCENT_GOLD);
-        });
-
-    (action, config_changed)
-}
-
-fn draw_controls_sliders(ui: &mut Ui, config: &mut GameConfig, slider_width: f32) -> bool {
-    let mut changed = false;
-    ui.spacing_mut().slider_width = slider_width;
-
-    changed |= draw_slider_row(
-        ui,
-        "MOUSE SENSITIVITY",
-        Slider::new(&mut config.sensitivity, 0.2..=12.0)
-            .step_by(0.05)
-            .fixed_decimals(2),
-    );
-    changed |= draw_slider_row(
-        ui,
-        "VERTICAL FOV",
-        Slider::new(&mut config.fov_y, 55.0..=110.0)
-            .step_by(1.0)
-            .fixed_decimals(0)
-            .suffix("°"),
-    );
-    changed |= draw_slider_row(
-        ui,
-        "TURNBIND YAW SPEED",
-        Slider::new(&mut config.yaw_speed, 60.0..=450.0)
-            .step_by(5.0)
-            .fixed_decimals(0)
-            .suffix("°/s"),
-    );
-
-    changed
-}
-
-fn draw_slider_row(ui: &mut Ui, label: &str, slider: Slider<'_>) -> bool {
-    let mut changed = false;
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(
-            RichText::new(label)
-                .size(10.0)
-                .strong()
-                .color(TEXT_SECONDARY),
-        );
-        if ui.add(slider).changed() {
-            changed = true;
         }
-    });
-    changed
-}
+        MenuTheme::TactilePlastic => {
+            card = card.child(
+                effect(fx::PLASTIC)
+                    .key(format!("plastic-card-bg-{idx}"))
+                    .dim(p.surface.a)
+                    .effect_data([7.0, 0.72, 0.14, 7.0])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+        }
+        MenuTheme::NeonOverdrive => {
+            card = card.child(
+                effect(fx::GLOW)
+                    .key(format!("neon-card-glow-{idx}"))
+                    .effect_data([1.0, if has_record { 2.0 } else { 1.0 }, 0.72, 14.0])
+                    .effect_bleed(18.0)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+            if idx == 0 {
+                card = card.child(
+                    effect(fx::ELECTRIC)
+                        .key(format!("neon-card-elec-{idx}"))
+                        .effect_data([0.85, 3.0, 1.0, 1.0])
+                        .effect_bleed(14.0)
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .radius(p.radius_card)
+                        .inert(),
+                );
+            }
+        }
+        _ => {}
+    }
 
-fn hud_toggle(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
-    let text_color = if *value { TEXT_PRIMARY } else { TEXT_MUTED };
-    ui.checkbox(
-        value,
-        RichText::new(label)
-            .size(11.0)
-            .monospace()
-            .color(text_color),
-    )
-    .changed()
-}
-
-fn draw_keybind_row(ui: &mut Ui, key: &str, desc: &str) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("{:<6}", key))
-                .size(10.5)
-                .monospace()
-                .strong()
-                .color(ACCENT_EMERALD),
+    // For themes that don't bleed outer glows past bounds, clip the left stripe cleanly to rounded corners
+    let inner_row = row()
+        .key("card-content-wrap")
+        .grow(1.0)
+        .min_w(0.0)
+        .child(stripe)
+        .child(
+            row()
+                .key("card-inner")
+                .grow(1.0)
+                .min_w(0.0)
+                .center_y()
+                .px(20.0)
+                .py(p.card_padding)
+                .gap(18.0)
+                .child(info_col)
+                .child(stats_col)
+                .child(primary_button(
+                    &format!("launch-{idx}"),
+                    "LAUNCH",
+                    110.0,
+                    38.0,
+                    p,
+                    move |s| {
+                        s.listening_bind = None;
+                        s.pending_action = UiAction::SelectLevel(path.clone());
+                    },
+                )),
         );
-        ui.label(
-            RichText::new(desc)
-                .size(10.5)
-                .monospace()
-                .color(TEXT_SECONDARY),
+
+    let inner_row = if p.radius_card > 0.0 {
+        inner_row.clip_rounded(p.radius_card)
+    } else {
+        inner_row
+    };
+
+    card = card.child(inner_row);
+
+    // LiquidMetal: flowing 3D chrome/gold tube border ON TOP of the card perimeter!
+    if p.theme == MenuTheme::LiquidMetal {
+        let preset = if has_record { 4.0 } else { 3.0 }; // iridescent chrome vs gunmetal
+        card = card.child(
+            effect(fx::LIQUID_METAL)
+                .key(format!("metal-card-tube-{idx}"))
+                .effect_data([preset, 2.8, 0.75, 0.0])
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(p.radius_card)
+                .inert(),
         );
-    });
+    }
+
+    card
 }
 
-fn draw_divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::ZERO, BORDER_SUBTLE);
+pub(super) fn game_settings(s: &UiState, p: ThemePalette, hair: f32) -> El {
+    let kit = p.kit();
+    let kb = &s.config.keybinds;
+    col()
+        .key("sidebar-settings-body")
+        .w_full()
+        .gap(8.0)
+        .child(
+            col()
+                .key("controls-sliders")
+                .w_full()
+                .gap(6.0)
+                .child(text("MOVEMENT & CAMERA").font(FONT_SECTION).color(p.accent))
+                .child(slider_block(
+                    "sens-slider",
+                    "MOUSE SENSITIVITY",
+                    format!("{:.2}", s.config.sensitivity),
+                    s.config.sensitivity,
+                    0.5..=6.0,
+                    &kit,
+                    p,
+                    |s, v| {
+                        s.config.sensitivity = (v * 20.0).round() / 20.0;
+                        s.config_dirty = true;
+                    },
+                ))
+                .child(slider_block(
+                    "fov-slider",
+                    "VERTICAL FOV",
+                    format!("{:.0}°", s.config.fov_y),
+                    s.config.fov_y,
+                    60.0..=115.0,
+                    &kit,
+                    p,
+                    |s, v| {
+                        s.config.fov_y = v.round();
+                        s.config_dirty = true;
+                    },
+                ))
+                .child(slider_block(
+                    "yaw-slider",
+                    "TURNBIND YAW SPEED",
+                    format!("{:.0}°/s", s.config.yaw_speed),
+                    s.config.yaw_speed,
+                    60.0..=320.0,
+                    &kit,
+                    p,
+                    |s, v| {
+                        s.config.yaw_speed = (v / 5.0).round() * 5.0;
+                        s.config_dirty = true;
+                    },
+                )),
+        )
+        .child(el().key("sep-2").w_full().h(hair).fill(p.separator))
+        .child(
+            col()
+                .key("keybinds-summary")
+                .w_full()
+                .gap(4.0)
+                .child(
+                    row()
+                        .key("kb-sum-hdr")
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            text("ACTIVE CONTROLS")
+                                .font(FONT_SECTION)
+                                .color(p.text_secondary),
+                        )
+                        .child(apply_corners(
+                            el().key("open-rebind-link")
+                                .px(7.0)
+                                .py(2.0)
+                                .fill(p.accent_soft)
+                                .hover(p.surface_hover)
+                                .cursor(Cursor::Pointer)
+                                .on_press(|s: &mut UiState| {
+                                    s.sidebar_tab = SidebarTab::Keybinds;
+                                    s.listening_bind = None;
+                                })
+                                .child(text("REBIND").font(FONT_STAT_LABEL).color(p.accent)),
+                            (p.radius_control - 2.0).max(0.0),
+                            p,
+                        )),
+                )
+                .child(keybind_summary_row(
+                    &format!(
+                        "{} / {}",
+                        kb.display(BindAction::MoveLeft),
+                        kb.display(BindAction::MoveRight)
+                    ),
+                    "STRAFE INTO RAMP",
+                    p,
+                ))
+                .child(keybind_summary_row(
+                    &format!(
+                        "{} / {}",
+                        kb.display(BindAction::TurnLeft),
+                        kb.display(BindAction::TurnRight)
+                    ),
+                    "TURNBINDS",
+                    p,
+                ))
+                .child(keybind_summary_row(
+                    &kb.display(BindAction::Jump),
+                    "JUMP",
+                    p,
+                ))
+                .child(keybind_summary_row(
+                    &kb.display(BindAction::Restart),
+                    "INSTANT RESTART",
+                    p,
+                ))
+                .child(keybind_summary_row(
+                    &kb.display(BindAction::CourseSelect),
+                    "COURSE SELECT",
+                    p,
+                ))
+                .child(keybind_summary_row(
+                    &kb.display(BindAction::Pause),
+                    "PAUSE MENU",
+                    p,
+                )),
+        )
 }
 
-fn bf1_primary_button(ui: &mut Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    let btn = Button::new(
-        RichText::new(label)
-            .size(12.0)
-            .strong()
-            .color(Color32::from_rgb(12, 15, 20)),
+pub(super) fn keybinds_editor(prefix: &str, s: &UiState, p: ThemePalette, hair: f32) -> El {
+    let stroke = p.stroke(hair);
+    let mut list = col().key(format!("{prefix}-kb-list")).w_full().gap(5.0);
+
+    if let Some(listening) = s.listening_bind {
+        let banner = apply_corners(
+            col()
+                .key(format!("{prefix}-listening-banner"))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(2.0)
+                .fill(p.accent_soft)
+                .border(stroke, p.accent)
+                .child(
+                    text(format!(
+                        "BINDING: {}",
+                        listening.label().to_ascii_uppercase()
+                    ))
+                    .font(FONT_STAT_LABEL)
+                    .color(p.accent),
+                )
+                .child(
+                    text("Press any key, mouse button, or scroll • ESC cancel • DEL clear")
+                        .w_full()
+                        .wrap()
+                        .font(FONT_STAT_META)
+                        .color(p.text),
+                ),
+            p.radius_control.min(10.0),
+            p,
+        );
+        list = list.child(banner);
+    } else {
+        list = list.child(
+            text("Click any bind to assign a key, mouse button (LMB/RMB/MMB/M4/M5), or scroll wheel.")
+                .w_full()
+                .wrap()
+                .font(FONT_STAT_META)
+                .color(p.text_muted)
+                .mb(4.0),
+        );
+    }
+
+    for action in BindAction::ALL {
+        let is_listening = s.listening_bind == Some(action);
+        let bound_opt = s.config.keybinds.get(action);
+        let pill_label = if is_listening {
+            "PRESS INPUT...".to_string()
+        } else {
+            s.config.keybinds.display(action)
+        };
+
+        let pill_fill = if is_listening {
+            p.accent
+        } else if bound_opt.is_some() {
+            if p.theme == MenuTheme::TactilePlastic {
+                Color::TRANSPARENT
+            } else {
+                p.surface_elevated
+            }
+        } else {
+            p.negative.alpha(0.14)
+        };
+        let pill_border = if is_listening {
+            p.accent
+        } else if bound_opt.is_some() {
+            p.border_strong
+        } else {
+            p.negative.alpha(0.45)
+        };
+        let pill_text = if is_listening {
+            p.accent_text
+        } else if bound_opt.is_some() {
+            p.text
+        } else {
+            p.negative
+        };
+
+        let pill_rad = (p.radius_control - 2.0).max(0.0).min(8.0);
+        let mut pill = el()
+            .key("pill")
+            .min_w(94.0)
+            .h(24.0)
+            .px(9.0)
+            .center()
+            .fill(pill_fill)
+            .hover(if is_listening {
+                p.accent
+            } else {
+                p.surface_hover
+            })
+            .press(p.surface_press)
+            .border(stroke, pill_border)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut UiState| {
+                if s.listening_bind == Some(action) {
+                    s.listening_bind = None;
+                } else {
+                    s.listening_bind = Some(action);
+                }
+            });
+        pill = apply_corners(pill, pill_rad, p);
+        pill = apply_tactile(pill, p);
+
+        if p.theme == MenuTheme::TactilePlastic && !is_listening && bound_opt.is_some() {
+            pill = pill.child(
+                effect(fx::PLASTIC)
+                    .key("dished-cap")
+                    .effect_data([9.0, 0.72, -0.45, 4.0])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(pill_rad)
+                    .inert(),
+            );
+        }
+        pill = pill.child(text(pill_label).font(FONT_BIND_KEY).color(pill_text));
+
+        list = list.child(apply_corners(
+            row()
+                .key(format!("{prefix}-bind-{}", action.key_id()))
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .center_y()
+                .justify_between()
+                .fill(if is_listening {
+                    p.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(if is_listening {
+                    p.accent_soft
+                } else {
+                    p.surface_hover
+                })
+                .child(
+                    text(action.label())
+                        .font(FONT_LABEL)
+                        .color(if is_listening {
+                            p.text
+                        } else {
+                            p.text_secondary
+                        }),
+                )
+                .child(pill),
+            (p.radius_control - 3.0).max(0.0).min(8.0),
+            p,
+        ));
+    }
+
+    list.child(
+        row()
+            .key(format!("{prefix}-kb-reset-row"))
+            .w_full()
+            .mt(8.0)
+            .child(secondary_button_flex(
+                &format!("{prefix}-kb-reset-btn"),
+                "RESET DEFAULT KEYBINDS",
+                32.0,
+                p,
+                hair,
+                |s| {
+                    s.config.keybinds = Keybinds::default();
+                    s.listening_bind = None;
+                    s.config_dirty = true;
+                },
+            )),
     )
-    .fill(ACCENT_GOLD)
-    .stroke(Stroke::new(1.0_f32, ACCENT_GOLD))
-    .corner_radius(CornerRadius::same(1))
-    .min_size(size);
-    ui.add(btn)
 }
 
-fn bf1_secondary_button(ui: &mut Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    let btn = Button::new(RichText::new(label).size(11.5).strong().color(TEXT_PRIMARY))
-        .fill(PANEL_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(1))
-        .min_size(size);
-    ui.add(btn)
+pub fn pause_menu_view(s: &UiState, p: ThemePalette, hair: f32) -> El {
+    pause_panel(s, s.hud.as_ref(), s.pause_tab, p, hair)
 }
 
-fn bf1_danger_button(ui: &mut Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    let btn = Button::new(RichText::new(label).size(11.5).strong().color(ACCENT_CORAL))
-        .fill(rgba(54, 18, 22, 180))
-        .stroke(Stroke::new(1.0_f32, rgba(224, 82, 82, 120)))
-        .corner_radius(CornerRadius::same(1))
-        .min_size(size);
-    ui.add(btn)
+pub(super) fn pause_panel(
+    s: &UiState,
+    snap: Option<&crate::game::HudSnapshot>,
+    tab: PauseTab,
+    p: ThemePalette,
+    hair: f32,
+) -> El {
+    let kit = p.kit();
+    let stroke = p.stroke(hair);
+
+    let header = row()
+        .key("pause-header")
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(
+            col()
+                .key("pause-title")
+                .gap(3.0)
+                .child(text("PAUSED").font(FONT_MODAL_TITLE).color(p.text))
+                .child(
+                    text(
+                        snap.map(|h| h.level_name.to_ascii_uppercase())
+                            .unwrap_or_else(|| "COURSE".to_string()),
+                    )
+                    .font(FONT_SUBTITLE)
+                    .color(p.accent),
+                ),
+        )
+        .child(pause_tab_switcher(tab, p, hair));
+
+    let body = match tab {
+        PauseTab::Overview => {
+            let mut panel = col().key("pause-overview").w_full().gap(12.0);
+            if let Some(h) = snap {
+                panel = panel.child(
+                    row()
+                        .key("pause-stats-row")
+                        .w_full()
+                        .gap(10.0)
+                        .child(stat_tile(
+                            "RUN TIME",
+                            format_surf_time(h.elapsed_secs),
+                            p.accent,
+                            p,
+                            hair,
+                        ))
+                        .child(stat_tile(
+                            "PEAK SPEED",
+                            format!("{:.0} u/s", h.peak_speed),
+                            p.text,
+                            p,
+                            hair,
+                        ))
+                        .child(stat_tile(
+                            "STRAFE SYNC",
+                            format!("{:.0}%", h.strafe_sync_pct),
+                            p.positive,
+                            p,
+                            hair,
+                        )),
+                );
+            }
+
+            let courses_label = format!(
+                "COURSE SELECT [{}]",
+                s.config.keybinds.display(BindAction::CourseSelect)
+            );
+            let restart_label = format!(
+                "RESTART [{}]",
+                s.config.keybinds.display(BindAction::Restart)
+            );
+
+            panel.child(
+                col()
+                    .key("pause-actions")
+                    .w_full()
+                    .gap(8.0)
+                    .mt(4.0)
+                    .child(primary_button(
+                        "resume-btn",
+                        "RESUME SURFING",
+                        0.0,
+                        42.0,
+                        p,
+                        |s| {
+                            s.listening_bind = None;
+                            s.pending_action = UiAction::ResumeGame;
+                        },
+                    ))
+                    .child(
+                        row()
+                            .key("pause-sec-row")
+                            .w_full()
+                            .gap(8.0)
+                            .child(secondary_button_flex(
+                                "restart-btn",
+                                &restart_label,
+                                38.0,
+                                p,
+                                hair,
+                                |s| {
+                                    s.listening_bind = None;
+                                    s.pending_action = UiAction::RestartRun;
+                                },
+                            ))
+                            .child(secondary_button_flex(
+                                "courses-btn",
+                                &courses_label,
+                                38.0,
+                                p,
+                                hair,
+                                |s| {
+                                    s.listening_bind = None;
+                                    s.pending_action = UiAction::ReturnToLevelSelect;
+                                },
+                            )),
+                    )
+                    .child(danger_button(
+                        "quit-btn",
+                        "QUIT TO DESKTOP",
+                        36.0,
+                        p,
+                        hair,
+                        |s| {
+                            s.listening_bind = None;
+                            s.pending_action = UiAction::QuitApp;
+                        },
+                    )),
+            )
+        }
+        PauseTab::Settings => col()
+            .key("pause-settings")
+            .w_full()
+            .gap(12.0)
+            .child(slider_block(
+                "p-sens-slider",
+                "MOUSE SENSITIVITY",
+                format!("{:.2}", s.config.sensitivity),
+                s.config.sensitivity,
+                0.5..=6.0,
+                &kit,
+                p,
+                |s, v| {
+                    s.config.sensitivity = (v * 20.0).round() / 20.0;
+                    s.config_dirty = true;
+                },
+            ))
+            .child(slider_block(
+                "p-fov-slider",
+                "VERTICAL FOV",
+                format!("{:.0}°", s.config.fov_y),
+                s.config.fov_y,
+                60.0..=115.0,
+                &kit,
+                p,
+                |s, v| {
+                    s.config.fov_y = v.round();
+                    s.config_dirty = true;
+                },
+            ))
+            .child(slider_block(
+                "p-yaw-slider",
+                "TURNBIND YAW SPEED",
+                format!("{:.0}°/s", s.config.yaw_speed),
+                s.config.yaw_speed,
+                60.0..=320.0,
+                &kit,
+                p,
+                |s, v| {
+                    s.config.yaw_speed = (v / 5.0).round() * 5.0;
+                    s.config_dirty = true;
+                },
+            ))
+            .child(el().key("p-sep").w_full().h(hair).fill(p.separator))
+            .child(text("HUD ELEMENTS").font(FONT_SECTION).color(p.accent))
+            .child(
+                row()
+                    .key("hud-toggles-grid")
+                    .w_full()
+                    .gap(16.0)
+                    .child(
+                        col()
+                            .key("hud-col-l")
+                            .grow(1.0)
+                            .gap(6.0)
+                            .child(toggle_row(
+                                "t-timer",
+                                "Timer",
+                                s.config.hud.show_timer,
+                                p,
+                                |s| {
+                                    s.config.hud.show_timer = !s.config.hud.show_timer;
+                                    s.config_dirty = true;
+                                },
+                            ))
+                            .child(toggle_row(
+                                "t-speed",
+                                "Speedometer",
+                                s.config.hud.show_speedometer,
+                                p,
+                                |s| {
+                                    s.config.hud.show_speedometer = !s.config.hud.show_speedometer;
+                                    s.config_dirty = true;
+                                },
+                            ))
+                            .child(toggle_row(
+                                "t-keys",
+                                "Key Display",
+                                s.config.hud.show_keypresses,
+                                p,
+                                |s| {
+                                    s.config.hud.show_keypresses = !s.config.hud.show_keypresses;
+                                    s.config_dirty = true;
+                                },
+                            ))
+                            .child(toggle_row(
+                                "t-guide",
+                                "Surf Guide",
+                                s.config.hud.show_surf_guide,
+                                p,
+                                |s| {
+                                    s.config.hud.show_surf_guide = !s.config.hud.show_surf_guide;
+                                    s.config_dirty = true;
+                                },
+                            )),
+                    )
+                    .child(
+                        col()
+                            .key("hud-col-r")
+                            .grow(1.0)
+                            .gap(6.0)
+                            .child(toggle_row(
+                                "t-pb",
+                                "PB Delta",
+                                s.config.hud.show_pb_delta,
+                                p,
+                                |s| {
+                                    s.config.hud.show_pb_delta = !s.config.hud.show_pb_delta;
+                                    s.config_dirty = true;
+                                },
+                            ))
+                            .child(toggle_row(
+                                "t-peak",
+                                "Peak Speed",
+                                s.config.hud.show_peak_speed,
+                                p,
+                                |s| {
+                                    s.config.hud.show_peak_speed = !s.config.hud.show_peak_speed;
+                                    s.config_dirty = true;
+                                },
+                            ))
+                            .child(toggle_row(
+                                "t-sync",
+                                "Strafe Sync",
+                                s.config.hud.show_strafe_sync,
+                                p,
+                                |s| {
+                                    s.config.hud.show_strafe_sync = !s.config.hud.show_strafe_sync;
+                                    s.config_dirty = true;
+                                },
+                            ))
+                            .child(toggle_row(
+                                "t-xhair",
+                                "Crosshair",
+                                s.config.hud.show_crosshair,
+                                p,
+                                |s| {
+                                    s.config.hud.show_crosshair = !s.config.hud.show_crosshair;
+                                    s.config_dirty = true;
+                                },
+                            )),
+                    ),
+            )
+            .child(primary_button(
+                "p-resume-2",
+                "DONE & RESUME",
+                0.0,
+                38.0,
+                p,
+                |s| {
+                    s.listening_bind = None;
+                    s.pending_action = UiAction::ResumeGame;
+                },
+            )),
+        PauseTab::Keybinds => col()
+            .key("pause-keybinds")
+            .w_full()
+            .gap(10.0)
+            .child(
+                col()
+                    .key("pause-kb-scroll")
+                    .w_full()
+                    .max_h(410.0)
+                    .scroll(ScrollSpec::default())
+                    .child(keybinds_editor("pause", s, p, hair)),
+            )
+            .child(primary_button(
+                "p-resume-3",
+                "DONE & RESUME",
+                0.0,
+                38.0,
+                p,
+                |s| {
+                    s.listening_bind = None;
+                    s.pending_action = UiAction::ResumeGame;
+                },
+            )),
+    };
+
+    let mut card = col()
+        .key("pause-card")
+        .w(560.0)
+        .padding(24.0)
+        .gap(14.0)
+        .fill(p.surface)
+        .shadow(4.0, 24.0, p.shadow);
+    card = apply_corners(card, p.radius_card, p);
+    card = apply_border(card, stroke, p.border_strong, p, true);
+
+    if p.card_blur > 0.0 {
+        card = card.backdrop_blur(p.card_blur);
+    }
+    match p.theme {
+        MenuTheme::LiquidGlass => {
+            card = card.child(
+                effect(fx::LENS)
+                    .key("pause-glass-lens")
+                    .dim((p.surface.a / 0.42).min(1.0))
+                    .effect_data([0.65, 18.0, 0.20, 0.56])
+                    .effect_backdrop(true)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+        }
+        MenuTheme::TactilePlastic => {
+            card = card.child(
+                effect(fx::PLASTIC)
+                    .key("pause-plastic-bg")
+                    .dim(p.surface.a)
+                    .effect_data([7.0, 0.74, 0.14, 8.0])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+        }
+        MenuTheme::StudioLight => {
+            card = card.child(
+                effect(fx::GLOW)
+                    .key("pause-lit-glow")
+                    .effect_data([0.0, 5.0, 0.65, 22.0])
+                    .effect_bleed(24.0)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+        }
+        MenuTheme::NeonOverdrive => {
+            card = card
+                .child(
+                    effect(fx::GLOW)
+                        .key("pause-neon-glow")
+                        .effect_data([2.0, 2.0, 0.90, 18.0])
+                        .effect_bleed(22.0)
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .radius(p.radius_card)
+                        .inert(),
+                )
+                .child(
+                    effect(fx::ELECTRIC)
+                        .key("pause-neon-elec")
+                        .effect_data([0.85, 3.0, 1.0, 1.0])
+                        .effect_bleed(14.0)
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .radius(p.radius_card)
+                        .inert(),
+                );
+        }
+        _ => {}
+    }
+
+    card = card
+        .child(header)
+        .child(el().key("pause-sep").w_full().h(hair).fill(p.separator))
+        .child(body);
+
+    if p.theme == MenuTheme::LiquidMetal {
+        card = card.child(
+            effect(fx::LIQUID_METAL)
+                .key("pause-metal-tube")
+                .effect_data([0.0, 3.2, 0.80, 0.0])
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(p.radius_card)
+                .inert(),
+        );
+    }
+
+    col()
+        .key("pause-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(p.scrim)
+        .child(card)
+}
+
+fn pause_tab_switcher(current: PauseTab, p: ThemePalette, hair: f32) -> El {
+    let stroke = p.stroke(hair);
+    let tab_btn = |key: &str, label: &str, tab: PauseTab| {
+        let active = current == tab;
+        let mut b = el()
+            .key(key)
+            .px(11.0)
+            .h(28.0)
+            .center()
+            .fill(if active { p.accent } else { Color::TRANSPARENT })
+            .hover(if active { p.accent } else { p.surface_hover })
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut UiState| {
+                s.pause_tab = tab;
+                s.listening_bind = None;
+            })
+            .child(text(label).font(FONT_STAT_LABEL).color(if active {
+                p.accent_text
+            } else {
+                p.text_secondary
+            }));
+        b = apply_corners(b, (p.radius_control - 2.0).max(0.0).min(10.0), p);
+        apply_tactile(b, p)
+    };
+
+    apply_corners(
+        row()
+            .key("pause-tabs")
+            .padding(3.0)
+            .gap(3.0)
+            .fill(p.control_track)
+            .border(stroke, p.border)
+            .child(tab_btn("tab-overview", "MENU", PauseTab::Overview))
+            .child(tab_btn("tab-settings", "SETTINGS", PauseTab::Settings))
+            .child(tab_btn("tab-keybinds", "KEYBINDS", PauseTab::Keybinds)),
+        p.radius_control.min(12.0),
+        p,
+    )
+}
+
+fn stat_tile(label: &str, value: String, value_color: Color, p: ThemePalette, hair: f32) -> El {
+    let stroke = p.stroke(hair);
+    apply_corners(
+        col()
+            .key(format!("tile-{label}"))
+            .grow(1.0)
+            .padding(10.0)
+            .gap(3.0)
+            .fill(p.surface_elevated)
+            .border(stroke, p.border)
+            .child(text(label).font(FONT_STAT_LABEL).color(p.text_muted))
+            .child(text(value).font(FONT_STAT_VALUE).color(value_color)),
+        p.radius_control.min(12.0),
+        p,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slider_block(
+    key: &str,
+    label: &str,
+    value_str: String,
+    value: f32,
+    range: std::ops::RangeInclusive<f32>,
+    kit: &rune_kit::Kit,
+    p: ThemePalette,
+    on_change: fn(&mut UiState, f32),
+) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .key("hdr")
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text(label).font(FONT_STAT_LABEL).color(p.text_secondary))
+                .child(
+                    text(value_str.clone())
+                        .font(FONT_SMALL_MONO)
+                        .color(p.text)
+                        .align(Align::End),
+                ),
+        )
+        .child(
+            rune_kit::Slider::new(format!("{key}-inner"), value)
+                .range(range)
+                .label(label)
+                .hide_label()
+                .value_text(value_str)
+                .fill()
+                .on_change(move |s: &mut UiState, v, _| on_change(s, v))
+                .build(kit),
+        )
+}
+
+pub(super) fn toggle_row(
+    key: &str,
+    label: &str,
+    on: bool,
+    p: ThemePalette,
+    flip: impl Fn(&mut UiState) + 'static,
+) -> El {
+    let (w, h, k) = (34.0, 20.0, 16.0);
+    let inset = (h - k) / 2.0;
+    let sw_rad = if p.radius_pill == 0.0 { 0.0 } else { h / 2.0 };
+    let k_rad = if p.radius_pill == 0.0 { 0.0 } else { k / 2.0 };
+    row()
+        .key(key)
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .center_y()
+        .justify_between()
+        .radius((p.radius_control - 2.0).max(0.0).min(8.0))
+        .hover(p.surface_hover)
+        .cursor(Cursor::Pointer)
+        .on_press(flip)
+        .child(text(label).font(FONT_LABEL).color(p.text))
+        .child(
+            el().key("sw")
+                .size(w, h)
+                .radius(sw_rad)
+                .fill(if on { p.accent } else { p.control_off })
+                .motion(p.spring)
+                .child(
+                    el().key("knob")
+                        .size(k, k)
+                        .absolute(if on { w - k - inset } else { inset }, inset)
+                        .radius(k_rad)
+                        .fill(p.knob),
+                ),
+        )
+}
+
+fn keybind_summary_row(key_str: &str, desc: &str, p: ThemePalette) -> El {
+    row()
+        .key(format!("kb-{desc}"))
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .child(
+            el().key("key").w(88.0).shrink_by(0.0).child(
+                text(key_str.to_string())
+                    .font(FONT_SMALL_MONO)
+                    .color(p.positive),
+            ),
+        )
+        .child(text(desc).font(FONT_SMALL_MONO).color(p.text_secondary))
+}
+
+fn primary_button(
+    key: &str,
+    label: &str,
+    width: f32,
+    height: f32,
+    p: ThemePalette,
+    on_press: impl Fn(&mut UiState) + 'static,
+) -> El {
+    let rad = p.radius_control;
+    if p.outline_buttons {
+        let mut button = el()
+            .key(key)
+            .h(height)
+            .center()
+            .fill(p.surface.alpha(0.86))
+            .hover(p.surface_hover)
+            .press(p.surface_press)
+            .border(1.5, p.accent)
+            .cursor(Cursor::Pointer)
+            .on_press(on_press)
+            .child(text(label).font(FONT_BUTTON).color(p.accent));
+        button = apply_tactile(apply_corners(button, rad, p), p).slant(p.button_slant);
+        return if width > 0. {
+            button.w(width).shrink_by(0.)
+        } else {
+            button.w_full()
+        };
+    }
+    let btn_fill = match p.theme {
+        MenuTheme::LiquidMetal => Color::srgb_u8(20, 22, 28),
+        _ => p.accent,
+    };
+    let label_color = match p.theme {
+        MenuTheme::LiquidMetal => p.accent,
+        _ => p.accent_text,
+    };
+
+    let mut b = el()
+        .key(key)
+        .h(height)
+        .center()
+        .fill(btn_fill)
+        .hover(if p.theme == MenuTheme::LiquidMetal {
+            Color::srgb_u8(30, 33, 42)
+        } else {
+            p.accent_hover
+        })
+        .press(btn_fill)
+        .cursor(Cursor::Pointer)
+        .on_press(on_press);
+
+    b = apply_corners(b, rad, p);
+    b = apply_tactile(b, p);
+    if p.button_slant.abs() > 0.001 {
+        b = b.slant(p.button_slant);
+    }
+    if p.theme == MenuTheme::StudioLight {
+        b = b.mark(lit::EMISSIVE);
+    }
+
+    // Theme-specific GPU FX on the primary CTA
+    match p.theme {
+        MenuTheme::LiquidMetal => {
+            // Molten 3D gold liquid-metal tube frame around a dark obsidian core for 100% crisp text
+            b = b.child(
+                effect(fx::LIQUID_METAL)
+                    .key("btn-metal-tube")
+                    .effect_data([1.0, 3.4, 0.9, 1.0])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(rad)
+                    .inert(),
+            );
+        }
+        MenuTheme::TactilePlastic => {
+            // Glossy vermilion moulded hardware keycap
+            b = b.child(
+                effect(fx::PLASTIC)
+                    .key("btn-plastic-cap")
+                    .effect_data([6.0, 0.24, 0.36, 5.0])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(rad)
+                    .inert(),
+            );
+        }
+        MenuTheme::NeonOverdrive => {
+            // Flowing 3-color Aura neon glow around the slanted CTA
+            b = b.child(
+                effect(fx::GLOW)
+                    .key("btn-neon-aura")
+                    .effect_data([2.0, 2.0, 1.05, 14.0])
+                    .effect_bleed(16.0)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(rad)
+                    .inert(),
+            );
+        }
+        MenuTheme::SolarEmber => {
+            // Sweeping specular shimmer sheen across the ember pill
+            b = b.child(
+                effect(fx::SHIMMER)
+                    .key("btn-ember-shimmer")
+                    .effect_data([0.34, 2.2, 34.0, 0.38])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(rad)
+                    .inert(),
+            );
+        }
+        MenuTheme::LiquidGlass => {
+            b = b.border_gradient(1.0, Color::WHITE.alpha(0.65), Color::WHITE.alpha(0.18));
+        }
+        _ => {}
+    }
+
+    b = b.child(text(label).font(FONT_BUTTON).color(label_color));
+
+    if width > 0.0 {
+        b = b.w(width).shrink_by(0.0);
+    } else {
+        b = b.w_full();
+    }
+    b
+}
+
+fn secondary_button(
+    key: &str,
+    label: &str,
+    width: f32,
+    height: f32,
+    p: ThemePalette,
+    hair: f32,
+    on_press: impl Fn(&mut UiState) + 'static,
+) -> El {
+    let stroke = p.stroke(hair);
+    let rad = p.radius_control;
+    let fill = if p.theme == MenuTheme::TactilePlastic {
+        Color::TRANSPARENT
+    } else {
+        p.surface_elevated
+    };
+    let mut b = el()
+        .key(key)
+        .w(width)
+        .h(height)
+        .shrink_by(0.0)
+        .center()
+        .fill(fill)
+        .hover(p.surface_hover)
+        .press(p.surface_press)
+        .border(stroke, p.border_strong)
+        .cursor(Cursor::Pointer)
+        .on_press(on_press);
+    b = apply_corners(b, rad, p);
+    b = apply_tactile(b, p);
+    if p.theme == MenuTheme::StudioLight {
+        b = b.mark(lit::CONTROL);
+    }
+    if p.theme == MenuTheme::TactilePlastic {
+        b = b.child(
+            effect(fx::PLASTIC)
+                .key("sec-dished-cap")
+                .effect_data([9.0, 0.70, -0.40, 4.5])
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(rad)
+                .inert(),
+        );
+    }
+    b.child(text(label).font(FONT_BUTTON).color(p.text))
+}
+
+fn secondary_button_flex(
+    key: &str,
+    label: &str,
+    height: f32,
+    p: ThemePalette,
+    hair: f32,
+    on_press: impl Fn(&mut UiState) + 'static,
+) -> El {
+    let stroke = p.stroke(hair);
+    let rad = p.radius_control;
+    let fill = if p.theme == MenuTheme::TactilePlastic {
+        Color::TRANSPARENT
+    } else {
+        p.surface_elevated
+    };
+    let mut b = el()
+        .key(key)
+        .grow(1.0)
+        .h(height)
+        .center()
+        .fill(fill)
+        .hover(p.surface_hover)
+        .press(p.surface_press)
+        .border(stroke, p.border_strong)
+        .cursor(Cursor::Pointer)
+        .on_press(on_press);
+    b = apply_corners(b, rad, p);
+    b = apply_tactile(b, p);
+    if p.theme == MenuTheme::TactilePlastic {
+        b = b.child(
+            effect(fx::PLASTIC)
+                .key("sec-flex-cap")
+                .effect_data([9.0, 0.70, -0.40, 4.5])
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(rad)
+                .inert(),
+        );
+    }
+    b.child(text(label).font(FONT_BUTTON).color(p.text))
+}
+
+fn danger_button(
+    key: &str,
+    label: &str,
+    height: f32,
+    p: ThemePalette,
+    hair: f32,
+    on_press: impl Fn(&mut UiState) + 'static,
+) -> El {
+    let stroke = p.stroke(hair);
+    let mut b = el()
+        .key(key)
+        .w_full()
+        .h(height)
+        .center()
+        .fill(p.negative.alpha(0.14))
+        .hover(p.negative.alpha(0.26))
+        .press(p.negative.alpha(0.34))
+        .border(stroke, p.negative.alpha(0.45))
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+        .child(text(label).font(FONT_BUTTON).color(p.negative));
+    b = apply_corners(b, p.radius_control, p);
+    apply_tactile(b, p)
+}
+
+pub fn error_toast(err: &str, p: ThemePalette) -> El {
+    row()
+        .key("error-toast-wrap")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .items_end()
+        .justify_center()
+        .pb(space::S6)
+        .inert()
+        .child(apply_corners(
+            el().key("error-toast")
+                .px(16.0)
+                .py(10.0)
+                .fill(p.negative)
+                .child(
+                    text(format!("ERROR: {err}"))
+                        .font(FONT_LABEL)
+                        .color(Color::WHITE),
+                ),
+            p.radius_control.min(12.0),
+            p,
+        ))
 }

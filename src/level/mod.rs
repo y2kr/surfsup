@@ -1,4 +1,5 @@
 pub mod brush_compiler;
+pub mod bsp;
 pub mod map_parser;
 
 use bytemuck::{Pod, Zeroable};
@@ -10,11 +11,12 @@ use std::path::{Path, PathBuf};
 pub struct Plane {
     pub normal: Vec3,
     pub dist: f32,
+    pub surface_friction: f32,
 }
 
 impl Plane {
     pub fn new(normal: Vec3, dist: f32) -> Self {
-        Self { normal, dist }
+        Self { normal, dist, surface_friction: 1.0 }
     }
 
     #[inline]
@@ -87,14 +89,43 @@ pub struct TeleportDest {
     pub yaw: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+pub struct ActivatorFilter {
+    pub filtername: String,
+    pub negated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lesson {
+    Coast,
+    Left,
+    Right,
+    Switch,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum ZoneKind {
+    Lesson(Lesson),
     Start,
     Finish,
     Fail,
     Teleport {
         target: String,
         reset_velocity: bool,
+        targetname: Option<String>,
+        start_disabled: bool,
+        filtername: Option<String>,
+    },
+    Push {
+        dir: Vec3,
+        speed: f32,
+    },
+    SetActivatorName {
+        name: String,
+        filtername: Option<String>,
+    },
+    SecretButton {
+        wait_secs: f32,
     },
 }
 
@@ -114,12 +145,15 @@ pub struct Level {
     pub path: PathBuf,
     pub spawn: SpawnPoint,
     pub solid_brushes: Vec<SolidBrush>,
+    pub brush_bvh: Option<crate::physics::bvh::BrushBvh>,
     pub triggers: Vec<TriggerZone>,
     pub teleport_dests: HashMap<String, TeleportDest>,
+    pub activator_filters: HashMap<String, ActivatorFilter>,
     pub vertices: Vec<MeshVertex>,
     pub indices: Vec<u32>,
     pub zone_vertices: Vec<MeshVertex>,
     pub zone_indices: Vec<u32>,
+    pub bsp_scene: Option<bsp::BspScene>,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +166,13 @@ pub struct LevelEntry {
 }
 
 pub fn load_level(path: &Path) -> Result<Level, String> {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bsp"))
+    {
+        return bsp::load_bsp_level(path);
+    }
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read map file {}: {}", path.display(), e))?;
     let parsed = map_parser::parse_map(&source)?;
@@ -145,7 +186,9 @@ pub fn discover_levels(dir: &Path) -> Vec<LevelEntry> {
             .filter(|p| {
                 p.extension()
                     .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("map") || ext.eq_ignore_ascii_case("bsp")
+                    })
             })
             .collect(),
         Err(_) => Vec::new(),
@@ -164,7 +207,17 @@ pub fn discover_levels(dir: &Path) -> Vec<LevelEntry> {
             let mut author = String::from("Unknown");
             let mut description = String::new();
 
-            if let Ok(src) = std::fs::read_to_string(&path) {
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bsp"))
+            {
+                if let Some((bn, ba, bd)) = bsp::peek_bsp_metadata(&path) {
+                    name = bn;
+                    author = ba;
+                    description = bd;
+                }
+            } else if let Ok(src) = std::fs::read_to_string(&path) {
                 if let Ok(parsed) = map_parser::parse_map(&src) {
                     if let Some(ws) = parsed.worldspawn() {
                         if let Some(msg) = ws.properties.get("message") {

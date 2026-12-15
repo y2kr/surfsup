@@ -1,7 +1,27 @@
-use crate::level::{Aabb, Plane, SolidBrush};
+use crate::level::{Aabb, Plane, SolidBrush, TriggerZone};
+use crate::physics::bvh::BrushBvh;
 use crate::physics::constants::DIST_EPSILON;
 use crate::physics::TraceResult;
 use glam::Vec3;
+
+#[derive(Clone, Copy)]
+pub struct WorldCollision<'a> {
+    pub brushes: &'a [SolidBrush],
+    pub bvh: Option<&'a BrushBvh>,
+    pub surf_triggers: Option<&'a [TriggerZone]>,
+}
+
+impl<'a> WorldCollision<'a> {
+    #[inline]
+    pub fn new(brushes: &'a [SolidBrush], bvh: Option<&'a BrushBvh>) -> Self {
+        Self { brushes, bvh, surf_triggers: None }
+    }
+
+    #[inline]
+    pub fn trace(self, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3) -> TraceResult {
+        trace_box_with_bvh(start, end, mins, maxs, self.brushes, self.bvh)
+    }
+}
 
 pub fn trace_box(
     start: Vec3,
@@ -10,16 +30,36 @@ pub fn trace_box(
     maxs: Vec3,
     brushes: &[SolidBrush],
 ) -> TraceResult {
+    trace_box_with_bvh(start, end, mins, maxs, brushes, None)
+}
+
+pub fn trace_box_with_bvh(
+    start: Vec3,
+    end: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    brushes: &[SolidBrush],
+    bvh: Option<&BrushBvh>,
+) -> TraceResult {
     let mut best = TraceResult::clear(end);
 
     let pad = Vec3::splat(1.0);
     let sweep_aabb = Aabb::new(start.min(end) + mins - pad, start.max(end) + maxs + pad);
 
-    for brush in brushes {
-        if brush.planes.is_empty() || !brush.bounds.intersects(&sweep_aabb) {
-            continue;
+    if let Some(bvh) = bvh {
+        bvh.query_aabb(&sweep_aabb, |bi| {
+            let brush = &brushes[bi];
+            if !brush.planes.is_empty() && brush.bounds.intersects(&sweep_aabb) {
+                trace_against_brush(start, end, mins, maxs, brush, &mut best, DIST_EPSILON);
+            }
+        });
+    } else {
+        for brush in brushes {
+            if brush.planes.is_empty() || !brush.bounds.intersects(&sweep_aabb) {
+                continue;
+            }
+            trace_against_brush(start, end, mins, maxs, brush, &mut best, DIST_EPSILON);
         }
-        trace_against_brush(start, end, mins, maxs, brush, &mut best);
     }
 
     if best.all_solid {
@@ -42,6 +82,7 @@ fn trace_against_brush(
     maxs: Vec3,
     brush: &SolidBrush,
     best: &mut TraceResult,
+    epsilon: f32,
 ) {
     let mut enter_frac: f32 = -1.0;
     let mut leave_frac: f32 = 1.0;
@@ -68,7 +109,7 @@ fn trace_against_brush(
             get_out = true;
         }
 
-        if d1 > 0.0 && (d2 >= DIST_EPSILON || d2 >= d1) {
+        if d1 > 0.0 && (d2 >= epsilon || d2 >= d1) {
             return;
         }
 
@@ -77,13 +118,15 @@ fn trace_against_brush(
         }
 
         if d1 > d2 {
-            let f = ((d1 - DIST_EPSILON) / (d1 - d2)).max(0.0);
+            // Exact CM_ClipBoxToBrush: keep signed enter fraction so the true latest
+            // entering plane wins even when multiple planes have 0 < d1 < DIST_EPSILON.
+            let f = (d1 - epsilon) / (d1 - d2);
             if f > enter_frac {
                 enter_frac = f;
                 clip_plane = Some(plane);
             }
         } else {
-            let f = (d1 + DIST_EPSILON) / (d1 - d2);
+            let f = (d1 + epsilon) / (d1 - d2);
             if f < leave_frac {
                 leave_frac = f;
             }
@@ -98,13 +141,42 @@ fn trace_against_brush(
         return;
     }
 
-    if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < best.fraction {
-        if let Some(plane) = clip_plane {
-            best.fraction = enter_frac.max(0.0);
-            best.plane_normal = plane.normal;
-            best.plane_dist = plane.dist;
+    if enter_frac < leave_frac && enter_frac > -1.0 {
+        let clamped_enter = enter_frac.max(0.0);
+        if clamped_enter < best.fraction {
+            if let Some(plane) = clip_plane {
+                best.fraction = clamped_enter;
+                best.plane_normal = plane.normal;
+                best.plane_dist = plane.dist;
+                best.surface_friction = plane.surface_friction;
+            }
         }
     }
+}
+
+// Trigger volumes have no collision skin. In particular, a trigger just
+// behind a solid wall must not fire when the hull stops short of it.
+pub(crate) fn trigger_entry(
+    start: Vec3,
+    end: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    trigger: &TriggerZone,
+) -> Option<f32> {
+    let bounds = Aabb::new(start.min(end) + mins, start.max(end) + maxs);
+    if !bounds.intersects(&trigger.bounds) {
+        return None;
+    }
+    let mut hit = TraceResult::clear(end);
+    for brush in &trigger.brushes {
+        if bounds.intersects(&brush.bounds) && !brush.planes.is_empty() {
+            trace_against_brush(start, end, mins, maxs, brush, &mut hit, 0.0);
+            if hit.start_solid {
+                return Some(0.0);
+            }
+        }
+    }
+    (hit.fraction < 1.0).then_some(hit.fraction)
 }
 
 pub fn aabb_intersects_brushes(box_aabb: Aabb, brushes: &[SolidBrush]) -> bool {
@@ -283,5 +355,26 @@ mod tests {
 
         let inside_ramp = Aabb::new(Vec3::new(50.0, 20.0, 10.0), Vec3::new(82.0, 52.0, 82.0));
         assert!(aabb_intersects_brushes(inside_ramp, &[ramp]));
+    }
+
+    #[test]
+    fn trace_signed_enter_frac_selects_latest_entering_plane_within_epsilon() {
+        // Box at x <= 0, z <= 0. Hull starts with both X and Z within DIST_EPSILON (0.03125):
+        //   d1_x = 0.005, d2_x = -0.995 => f_x = (0.005 - 0.03125) / 1.0 = -0.02625
+        //   d1_z = 0.025, d2_z = -0.975 => f_z = (0.025 - 0.03125) / 1.0 = -0.00625
+        // Since f_z > f_x, the +Z plane is the true latest entering plane even though
+        // the +X plane appears earlier in the brush plane list.
+        let b = make_box_brush(Vec3::new(-128.0, -128.0, -128.0), Vec3::new(0.0, 128.0, 0.0));
+        let start = Vec3::new(16.0 + 0.005, 0.0, 0.025);
+        let end = start + Vec3::new(-1.0, 0.0, -1.0);
+        let tr = trace_box(start, end, HULL_STAND_MINS, HULL_STAND_MAXS, &[b]);
+
+        assert!(tr.did_hit());
+        assert_eq!(tr.fraction, 0.0);
+        assert!(
+            (tr.plane_normal - Vec3::Z).length() < 1e-5,
+            "expected latest entering plane +Z, got {:?}",
+            tr.plane_normal
+        );
     }
 }

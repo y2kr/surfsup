@@ -52,3 +52,18 @@
         0 : "No (preserve velocity)"
     ]
 ]
+
+@SolidClass color(125 190 230) = func_illusionary : "Visible brushes without collision"
+[
+]
+
+@SolidClass color(110 220 255) = trigger_lesson : "Airstrafe runway (+X). Cover the deck from floor to waist height. The checkpoint is at the center."
+[
+    lesson(choices) : "Jump to practice" : "coast" =
+    [
+        "coast" : "1 - Carry momentum"
+        "left" : "2 - Turn left"
+        "right" : "3 - Turn right"
+        "switch" : "4 - Left then right"
+    ]
+]

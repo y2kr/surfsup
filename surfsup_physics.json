@@ -1,0 +1,8 @@
+{
+  "gravity": null,
+  "acceleration": null,
+  "air_acceleration": null,
+  "friction": null,
+  "air_speed_cap": null,
+  "jump_impulse": null
+}

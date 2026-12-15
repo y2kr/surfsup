@@ -1,582 +1,543 @@
-use crate::config::HudSettings;
-use crate::game::{format_surf_time, FinishSummary, HudSnapshot, KeyVisualState, RunPhase};
-use crate::ui::{
-    rgba, ACCENT_CORAL, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_STEEL, BORDER_STRONG, BORDER_SUBTLE,
-    PANEL_BG, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
-use egui::{
-    vec2, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, LayerId, Margin, Order, Pos2,
-    Rect, RichText, Sense, Stroke, StrokeKind, Ui,
-};
+use crate::config::{BindAction, HudSettings, Keybinds, MenuTheme};
+use crate::game::tutorial::{Cue, Guide};
+use crate::game::{HudSnapshot, KeyVisualState, RunPhase};
+use crate::level::Lesson;
+use crate::physics::constants::SV_MAXVELOCITY;
+use crate::ui::fx_tags::fx;
+use crate::ui::theme::ThemePalette;
+use crate::ui::{format_delta, format_surf_time};
+use rune::tok::{radius, TextStyle};
+use rune::{effect, Color, El, col, el, row, text};
 
-pub fn draw_hud(
-    ctx: &egui::Context,
+const FONT_TIMER: TextStyle = TextStyle::new(28.0, 700.0).mono();
+const FONT_SPEED: TextStyle = TextStyle::new(34.0, 700.0).mono();
+const FONT_HUD_TAG: TextStyle = TextStyle::new(10.0, 600.0).mono().tracking(0.8);
+const FONT_HUD_META: TextStyle = TextStyle::new(11.5, 500.0).mono();
+const FONT_KEY: TextStyle = TextStyle::new(11.0, 700.0).mono();
+const FONT_FINISH_TIME: TextStyle = TextStyle::new(36.0, 700.0).mono();
+
+#[inline]
+fn hud_bg(p: ThemePalette) -> Color {
+    if p.hud_blur > 0.0 {
+        Color::srgba_u8(10, 15, 24, 152)
+    } else {
+        Color::srgba_u8(12, 15, 21, 204)
+    }
+}
+#[inline]
+fn hud_border(p: ThemePalette) -> Color {
+    if p.theme == MenuTheme::RetroDither {
+        p.border_strong
+    } else {
+        Color::srgba_u8(255, 255, 255, 42)
+    }
+}
+#[inline]
+fn hud_text() -> Color { Color::srgb_u8(244, 246, 250) }
+#[inline]
+fn hud_muted() -> Color { Color::srgb_u8(156, 170, 190) }
+
+#[inline]
+fn style_hud_card(mut card: El, r: f32, p: ThemePalette, hair: f32) -> El {
+    let rad = if p.radius_card == 0.0 { 0.0 } else { r };
+    card = card
+        .radius(rad)
+        .fill(hud_bg(p))
+        .border(p.stroke(hair), hud_border(p));
+    if p.continuous_corners && rad > 0.0 {
+        card = card.continuous_corners();
+    }
+    if p.hud_blur > 0.0 {
+        card = card.backdrop_blur(p.hud_blur);
+    }
+    if p.theme == MenuTheme::LiquidMetal {
+        card = card.child(
+            effect(fx::LIQUID_METAL)
+                .key("hud-metal-rim")
+                .effect_data([0.0, 1.8, 0.55, 0.0])
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(rad)
+                .inert(),
+        );
+    }
+    card
+}
+
+fn lesson_hud(guide: Guide, kb: &Keybinds, p: ThemePalette, hair: f32) -> (El, El) {
+    let forward = kb.display(BindAction::MoveForward);
+    let left = kb.display(BindAction::MoveLeft);
+    let right = kb.display(BindAction::MoveRight);
+    let jump = kb.display(if kb.get(BindAction::Jump).is_some() {
+        BindAction::Jump
+    } else {
+        BindAction::JumpAlt
+    });
+    let (title, motion, tip) = match guide.lesson {
+        Lesson::Coast => (
+            "1 / 4    CARRY YOUR SPEED",
+            format!("Let go of [{forward}] in the air."),
+            "Momentum carries you across the gap.",
+        ),
+        Lesson::Left => (
+            "2 / 4    CURVE LEFT",
+            format!("Release [{forward}]. Hold [{left}] and move the mouse left."),
+            "Sweep smoothly toward the blue gate.",
+        ),
+        Lesson::Right => (
+            "3 / 4    CURVE RIGHT",
+            format!("Release [{forward}]. Hold [{right}] and move the mouse right."),
+            "Matching the key and turn adds speed.",
+        ),
+        Lesson::Switch => (
+            "4 / 4    SWITCH SIDES",
+            format!("Release [{forward}]. Start with [{left}] and turn left. At the top, switch to [{right}] and turn right."),
+            "Change key and mouse direction together.",
+        ),
+    };
+    let line = |s: String, color| text(s).w_full().wrap().font(FONT_HUD_META).color(color);
+    let briefing = style_hud_card(
+        col().key("lesson-card").w_full().padding(14.0).gap(6.0),
+        radius::MD, p, hair,
+    )
+    .child(text(title).font(FONT_HUD_TAG).color(match guide.lesson {
+        Lesson::Coast => Color::srgb_u8(91, 245, 187),
+        Lesson::Left => Color::srgb_u8(84, 223, 255),
+        Lesson::Right => Color::srgb_u8(255, 146, 105),
+        Lesson::Switch => Color::srgb_u8(255, 211, 74),
+    }))
+    .child(line(format!("Run straight with [{forward}]. Tap [{jump}] on the white strip."), hud_text()))
+    .child(line(motion, hud_text()))
+    .child(line(tip.to_owned(), hud_muted()));
+
+    let cue = match guide.cue {
+        Cue::Ready if guide.lesson == Lesson::Coast => format!("[{forward}]  Run to the white strip"),
+        Cue::Ready => format!("Nice landing!  [{forward}]  Run straight"),
+        Cue::Jump => format!("[{jump}]  Jump now"),
+        Cue::ReleaseForward => format!("Let go of [{forward}] in the air"),
+        Cue::Coast => "Let your momentum carry you".into(),
+        Cue::Left => format!("[{left}]  +  Move mouse left"),
+        Cue::Right => format!("[{right}]  +  Move mouse right"),
+        Cue::OnTarget => "Good turn! Follow the markers".into(),
+        Cue::MissedJump => format!("Tap [{jump}] before leaving the edge"),
+        Cue::JumpedEarly => "Too early! Wait for the white strip".into(),
+        Cue::MissedLanding if guide.lesson == Lesson::Coast => "Run straight and jump closer to the edge".into(),
+        Cue::MissedLanding => "Try a gentler arc toward the gate".into(),
+        Cue::MissedTurn if guide.lesson == Lesson::Right => format!("After jumping, hold [{right}] and turn right together"),
+        Cue::MissedTurn => format!("After jumping, hold [{left}] and turn left together"),
+        Cue::MissedSwitch => format!("At the top, switch to [{right}] and turn right"),
+    };
+    let prompt = col()
+        .key("lesson-prompt")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_frac(0.5)
+        .justify_end()
+        .items_center()
+        .pb(64.0)
+        .child(
+            style_hud_card(el().px(16.0).py(9.0), radius::MD, p, hair)
+                .child(text(cue).font(TextStyle::new(15.0, 700.0)).color(hud_text())),
+        );
+    (briefing, prompt)
+}
+
+pub fn hud_view(
     snap: &HudSnapshot,
-    settings: &HudSettings,
+    cfg: &HudSettings,
+    kb: &Keybinds,
+    p: ThemePalette,
+    hair: f32,
     dimmed: bool,
-) {
-    if settings.show_timer || settings.show_zone_badge || settings.show_pb_delta {
-        draw_timer_cluster(ctx, snap, settings);
+) -> El {
+    let mut layer = el()
+        .key("hud-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .inert();
+
+    if dimmed {
+        layer = layer.opacity(0.35);
     }
 
-    if settings.show_speedometer || settings.show_peak_speed || settings.show_strafe_sync {
-        draw_speed_cluster(ctx, snap, settings);
+    // Center minimalist crosshair
+    if cfg.show_crosshair && !dimmed {
+        layer = layer.child(
+            el()
+                .key("crosshair-wrap")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .center()
+                .child(
+                    el()
+                        .key("xhair-h")
+                        .size(12.0, 2.0)
+                        .fill(Color::WHITE.alpha(0.85)),
+                ),
+        );
+        layer = layer.child(
+            el()
+                .key("crosshair-wrap-v")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .center()
+                .child(
+                    el()
+                        .key("xhair-v")
+                        .size(2.0, 12.0)
+                        .fill(Color::WHITE.alpha(0.85)),
+                ),
+        );
     }
 
-    if settings.show_keypresses {
-        draw_keypress_cluster(ctx, &snap.keys);
-    }
-
-    if settings.show_surf_guide {
-        draw_surf_guide(ctx);
-    }
-
-    if snap.phase == RunPhase::Finished {
-        if let Some(summary) = &snap.finish_summary {
-            draw_finish_banner(ctx, summary);
+    // Top row: Surf Guide (left) | Timer & Zone Badge (center) | FPS (right)
+    let mut top_left = col().key("hud-top-left").w(285.0);
+    if let Some(guide) = snap.tutorial {
+        if snap.phase != RunPhase::Finished {
+            let (briefing, prompt) = lesson_hud(guide, kb, p, hair);
+            top_left = top_left.child(briefing);
+            layer = layer.child(prompt);
         }
+    } else if cfg.show_surf_guide {
+        let left_k = kb.display(BindAction::MoveLeft);
+        let right_k = kb.display(BindAction::MoveRight);
+        let fwd_k = kb.display(BindAction::MoveForward);
+        let jump_k = kb.display(BindAction::Jump);
+        let restart_k = kb.display(BindAction::Restart);
+        let courses_k = kb.display(BindAction::CourseSelect);
+        let pause_k = kb.display(BindAction::Pause);
+        top_left = top_left.child(
+            style_hud_card(
+                col().key("surf-guide").padding(12.0).gap(4.0),
+                radius::MD,
+                p,
+                hair,
+            )
+                .child(text("SURF BRIEFING").font(FONT_HUD_TAG).color(p.accent))
+                .child(
+                    text(format!("Hold [{right_k}] on left face • [{left_k}] on right"))
+                        .font(FONT_HUD_META)
+                        .color(hud_text()),
+                )
+                .child(
+                    text(format!("Never hold [{fwd_k}] on ramps"))
+                        .font(FONT_HUD_META)
+                        .color(hud_muted()),
+                )
+                .child(
+                    text(format!(
+                        "[{jump_k}] bhop • [{restart_k}] restart • [{courses_k}] courses • [{pause_k}] menu"
+                    ))
+                    .font(FONT_HUD_TAG)
+                    .color(hud_muted()),
+                ),
+        );
     }
 
-    if settings.show_crosshair && !dimmed {
-        draw_crosshair(ctx);
-    }
-}
+    let mut top_center = col().key("hud-top-center").items_center().gap(6.0);
+    if cfg.show_timer {
+        let (phase_label, phase_color) = match snap.phase {
+            RunPhase::InStartZone => ("START ZONE", p.accent_secondary),
+            RunPhase::Running => {
+                if snap.on_ramp {
+                    ("SURFING", p.positive)
+                } else {
+                    ("RUNNING", p.accent)
+                }
+            }
+            RunPhase::Finished => ("FINISHED", p.positive),
+        };
 
-fn draw_timer_cluster(ctx: &egui::Context, snap: &HudSnapshot, settings: &HudSettings) {
-    let accent = match snap.phase {
-        RunPhase::InStartZone => ACCENT_EMERALD,
-        RunPhase::Running => TEXT_PRIMARY,
-        RunPhase::Finished => ACCENT_GOLD,
-    };
+        let mut timer_card = style_hud_card(
+            col()
+                .key("timer-card")
+                .items_center()
+                .px(20.0)
+                .py(10.0)
+                .gap(4.0),
+            radius::MD,
+            p,
+            hair,
+        );
 
-    let zone_label = match snap.phase {
-        RunPhase::InStartZone => "START ZONE",
-        RunPhase::Running => "SURFING",
-        RunPhase::Finished => "FINISHED",
-    };
-
-    Area::new(Id::new("hud_timer_cluster"))
-        .anchor(Align2::CENTER_TOP, vec2(0.0, 16.0))
-        .interactable(false)
-        .order(Order::Background)
-        .show(ctx, |ui| {
-            let response = Frame::NONE
-                .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::ZERO)
-                .inner_margin(Margin {
-                    left: 20,
-                    right: 20,
-                    top: 10,
-                    bottom: 12,
-                })
-                .show(ui, |ui| {
-                    ui.set_min_width(256.0);
-                    ui.vertical_centered(|ui| {
-                        ui.horizontal(|ui| {
-                            if settings.show_zone_badge {
-                                let (sq_rect, _) =
-                                    ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                                ui.painter()
-                                    .rect_filled(sq_rect, CornerRadius::ZERO, accent);
-                                ui.label(
-                                    RichText::new(zone_label)
-                                        .size(10.5)
-                                        .strong()
-                                        .color(accent),
-                                );
-                                ui.label(RichText::new("|").size(10.5).color(TEXT_MUTED));
-                            }
-
-                            ui.label(
-                                RichText::new(snap.level_name.to_ascii_uppercase())
-                                    .size(10.5)
-                                    .strong()
-                                    .color(TEXT_SECONDARY),
-                            );
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(format!("{:.0} FPS", snap.fps))
-                                            .size(10.0)
-                                            .monospace()
-                                            .color(TEXT_MUTED),
-                                    );
-                                },
-                            );
-                        });
-
-                        if settings.show_timer {
-                            ui.add_space(2.0);
-                            let time_color = if snap.phase == RunPhase::Finished {
-                                ACCENT_GOLD
-                            } else {
-                                TEXT_PRIMARY
-                            };
-                            ui.label(
-                                RichText::new(format_surf_time(snap.elapsed_secs))
-                                    .size(34.0)
-                                    .monospace()
-                                    .strong()
-                                    .color(time_color),
-                            );
-                        }
-
-                        if settings.show_pb_delta {
-                            ui.add_space(1.0);
-                            match snap.personal_best {
-                                Some(pb) => {
-                                    let pb_text = match snap.phase {
-                                        RunPhase::Running if snap.elapsed_secs > pb => {
-                                            format!(
-                                                "PB {}   +{:.3}s",
-                                                format_surf_time(pb),
-                                                snap.elapsed_secs - pb
-                                            )
-                                        }
-                                        RunPhase::Finished => {
-                                            if let Some(fin) = &snap.finish_summary {
-                                                if fin.is_new_pb {
-                                                    format!("NEW PB   {}", format_surf_time(pb))
-                                                } else if let Some(d) = fin.pb_delta_secs {
-                                                    format!(
-                                                        "PB {}   +{:.3}s",
-                                                        format_surf_time(pb),
-                                                        d.max(0.0)
-                                                    )
-                                                } else {
-                                                    format!("PB {}", format_surf_time(pb))
-                                                }
-                                            } else {
-                                                format!("PB {}", format_surf_time(pb))
-                                            }
-                                        }
-                                        _ => format!("PB {}", format_surf_time(pb)),
-                                    };
-                                    let pb_color = match snap.phase {
-                                        RunPhase::Running if snap.elapsed_secs > pb => ACCENT_CORAL,
-                                        RunPhase::Finished
-                                            if snap
-                                                .finish_summary
-                                                .as_ref()
-                                                .is_some_and(|f| !f.is_new_pb) =>
-                                        {
-                                            ACCENT_CORAL
-                                        }
-                                        _ => ACCENT_GOLD,
-                                    };
-                                    ui.label(
-                                        RichText::new(pb_text)
-                                            .size(11.5)
-                                            .monospace()
-                                            .color(pb_color),
-                                    );
-                                }
-                                None => {
-                                    ui.label(
-                                        RichText::new("PB --:--.---")
-                                            .size(11.5)
-                                            .monospace()
-                                            .color(TEXT_MUTED),
-                                    );
-                                }
-                            }
-                        }
-                    });
-                });
-
-            let rect = response.response.rect;
-            let bar_rect = Rect::from_min_max(
-                Pos2::new(rect.left(), rect.bottom() - 2.0),
-                Pos2::new(rect.right(), rect.bottom()),
+        if cfg.show_zone_badge {
+            timer_card = timer_card.child(
+                row()
+                    .key("zone-row")
+                    .center_y()
+                    .gap(8.0)
+                    .child(text(snap.level_name.to_ascii_uppercase()).font(FONT_HUD_TAG).color(hud_muted()))
+                    .child(text("•").font(FONT_HUD_TAG).color(hud_muted()))
+                    .child(text(phase_label).font(FONT_HUD_TAG).color(phase_color)),
             );
-            ui.painter()
-                .rect_filled(bar_rect, CornerRadius::ZERO, accent);
-        });
-}
+        }
 
-fn draw_speed_cluster(ctx: &egui::Context, snap: &HudSnapshot, settings: &HudSettings) {
-    let speed_color = if snap.speed_delta > 1.5 {
-        ACCENT_EMERALD
-    } else if snap.speed_delta < -1.5 {
-        ACCENT_CORAL
-    } else {
-        TEXT_PRIMARY
-    };
+        timer_card = timer_card.child(
+            text(format_surf_time(snap.elapsed_secs))
+                .font(FONT_TIMER)
+                .color(hud_text()),
+        );
 
-    let (state_label, state_color) = if snap.on_ramp {
-        ("SURFING", ACCENT_GOLD)
-    } else if snap.on_ground {
-        ("GROUND", TEXT_SECONDARY)
-    } else {
-        ("AIR", ACCENT_STEEL)
-    };
+        if cfg.show_pb_delta {
+            if let Some(pb) = snap.personal_best {
+                let delta = snap.elapsed_secs - pb;
+                let (d_str, d_col) = if snap.phase == RunPhase::InStartZone {
+                    (format!("PB {}", format_surf_time(pb)), hud_muted())
+                } else if delta <= 0.0 {
+                    (format!("PB {} ({})", format_surf_time(pb), format_delta(delta)), p.positive)
+                } else {
+                    (format!("PB {} ({})", format_surf_time(pb), format_delta(delta)), p.negative)
+                };
+                timer_card = timer_card.child(text(d_str).font(FONT_HUD_TAG).color(d_col));
+            }
+        }
 
-    Area::new(Id::new("hud_speed_cluster"))
-        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
-        .interactable(false)
-        .order(Order::Background)
-        .show(ctx, |ui| {
-            Frame::NONE
-                .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::ZERO)
-                .inner_margin(Margin::symmetric(18, 10))
-                .show(ui, |ui| {
-                    ui.set_min_width(248.0);
-                    ui.vertical_centered(|ui| {
-                        if settings.show_speedometer {
-                            ui.horizontal(|ui| {
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(format!("{:>4}", snap.speed.round() as u32))
-                                        .size(38.0)
-                                        .monospace()
-                                        .strong()
-                                        .color(speed_color),
-                                );
-                                ui.vertical(|ui| {
-                                    ui.add_space(10.0);
-                                    ui.label(
-                                        RichText::new("U/S")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(TEXT_SECONDARY),
-                                    );
-                                    ui.label(
-                                        RichText::new(state_label)
-                                            .size(10.0)
-                                            .strong()
-                                            .color(state_color),
-                                    );
-                                });
-                            });
+        top_center = top_center.child(timer_card);
+    }
 
-                            ui.add_space(4.0);
-                            let (bar_rect, _) =
-                                ui.allocate_exact_size(vec2(224.0, 4.0), Sense::hover());
-                            let painter = ui.painter();
-                            painter.rect_filled(
-                                bar_rect,
-                                CornerRadius::ZERO,
-                                rgba(255, 255, 255, 24),
-                            );
+    let top_right = col()
+        .key("hud-top-right")
+        .w(285.0)
+        .items_end()
+        .child(
+            style_hud_card(
+                el().key("fps-badge").px(10.0).py(5.0),
+                radius::SM,
+                p,
+                hair,
+            )
+                .child(
+                    text(format!("{:.0} FPS  •  {}", snap.fps, snap.tick_rate.label()))
+                        .font(FONT_HUD_TAG)
+                        .color(hud_muted()),
+                ),
+        );
 
-                            let frac = (snap.speed / 1200.0).clamp(0.0, 1.0);
-                            if frac > 0.001 {
-                                let fill_rect = Rect::from_min_max(
-                                    bar_rect.min,
-                                    Pos2::new(
-                                        bar_rect.left() + bar_rect.width() * frac,
-                                        bar_rect.bottom(),
-                                    ),
-                                );
-                                painter.rect_filled(fill_rect, CornerRadius::ZERO, speed_color);
-                            }
+    // Bottom center: Speedometer + Keypress display
+    let mut bottom_center = col().key("hud-bottom-center").items_center().gap(10.0);
 
-                            let cap_x = bar_rect.left() + bar_rect.width() * (350.0 / 1200.0);
-                            painter.line_segment(
-                                [
-                                    Pos2::new(cap_x, bar_rect.top() - 1.0),
-                                    Pos2::new(cap_x, bar_rect.bottom() + 1.0),
-                                ],
-                                Stroke::new(1.0_f32, BORDER_STRONG),
-                            );
-                        }
-
-                        if settings.show_peak_speed || settings.show_strafe_sync {
-                            if settings.show_speedometer {
-                                ui.add_space(6.0);
-                            }
-                            ui.horizontal(|ui| {
-                                if settings.show_peak_speed {
-                                    draw_stat_chip(
-                                        ui,
-                                        "PEAK",
-                                        &format!("{:.0} u/s", snap.peak_speed),
-                                        TEXT_PRIMARY,
-                                    );
-                                }
-                                if settings.show_peak_speed && settings.show_strafe_sync {
-                                    ui.add_space(8.0);
-                                }
-                                if settings.show_strafe_sync {
-                                    let sync_color = if snap.strafe_sync_pct >= 80.0 {
-                                        ACCENT_EMERALD
-                                    } else if snap.strafe_sync_pct >= 55.0 {
-                                        TEXT_PRIMARY
-                                    } else {
-                                        ACCENT_CORAL
-                                    };
-                                    draw_stat_chip(
-                                        ui,
-                                        "SYNC",
-                                        &format!("{:.0}%", snap.strafe_sync_pct),
-                                        sync_color,
-                                    );
-                                }
-                            });
-                        }
-                    });
-                });
-        });
-}
-
-fn draw_stat_chip(ui: &mut Ui, label: &str, value: &str, value_color: Color32) {
-    Frame::NONE
-        .fill(rgba(255, 255, 255, 10))
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(label).size(10.0).strong().color(TEXT_SECONDARY));
-                ui.label(
-                    RichText::new(value)
-                        .size(11.5)
-                        .monospace()
-                        .strong()
-                        .color(value_color),
-                );
-            });
-        });
-}
-
-fn draw_keypress_cluster(ctx: &egui::Context, keys: &KeyVisualState) {
-    Area::new(Id::new("hud_keypress_cluster"))
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-22.0, -24.0))
-        .interactable(false)
-        .order(Order::Background)
-        .show(ctx, |ui| {
-            Frame::NONE
-                .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::ZERO)
-                .inner_margin(Margin::same(8))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    let key_w = 38.0;
-                    let key_h = 30.0;
-
-                    ui.horizontal(|ui| {
-                        draw_keycap(ui, "Q <", vec2(key_w, key_h), keys.turn_left, true);
-                        draw_keycap(ui, "W", vec2(key_w, key_h), keys.w, false);
-                        draw_keycap(ui, "E >", vec2(key_w, key_h), keys.turn_right, true);
-                    });
-
-                    ui.horizontal(|ui| {
-                        draw_keycap(ui, "A", vec2(key_w, key_h), keys.a, false);
-                        draw_keycap(ui, "S", vec2(key_w, key_h), keys.s, false);
-                        draw_keycap(ui, "D", vec2(key_w, key_h), keys.d, false);
-                    });
-
-                    ui.horizontal(|ui| {
-                        draw_keycap(ui, "CTRL", vec2(46.0, 24.0), keys.duck, false);
-                        draw_keycap(ui, "SPACE", vec2(72.0, 24.0), keys.jump, false);
-                    });
-                });
-        });
-}
-
-fn draw_keycap(ui: &mut Ui, label: &str, size: egui::Vec2, active: bool, accent_amber: bool) {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-
-    let (fill, border, text_color) = if active {
-        if accent_amber {
-            (ACCENT_GOLD, ACCENT_GOLD, Color32::from_rgb(12, 15, 20))
+    if cfg.show_speedometer {
+        // Sensitive per-tick delta thresholds so air-strafe speed gains/losses (~0.3–1.5 u/s/tick)
+        // give immediate visual feedback alongside ramp acceleration.
+        let speed_color = if snap.speed_delta > 0.15 {
+            p.positive
+        } else if snap.speed_delta < -0.25 {
+            p.negative
         } else {
-            (TEXT_PRIMARY, TEXT_PRIMARY, Color32::from_rgb(12, 15, 20))
+            hud_text()
+        };
+
+        let mut meta_parts = Vec::new();
+        if let Some(start_xyz) = snap.start_speed_xyz {
+            meta_parts.push(format!("START {:.0}", start_xyz));
         }
-    } else {
-        (rgba(255, 255, 255, 10), BORDER_SUBTLE, TEXT_SECONDARY)
+        if cfg.show_peak_speed {
+            meta_parts.push(format!("PEAK {:.0}", snap.peak_speed));
+        }
+        if cfg.show_strafe_sync {
+            meta_parts.push(format!("SYNC {:.0}%", snap.strafe_sync_pct));
+        }
+        let speed_bar_frac = (snap.speed / SV_MAXVELOCITY).clamp(0.0, 1.0);
+
+        let mut speed_card = style_hud_card(
+            col()
+                .key("speed-card")
+                .items_center()
+                .w(248.0)
+                .px(16.0)
+                .py(10.0)
+                .gap(4.0),
+            radius::MD,
+            p,
+            hair,
+        )
+            .child(
+                row()
+                    .key("spd-num-row")
+                    .items_end()
+                    .gap(5.0)
+                    .child(text(format!("{:.0}", snap.speed)).font(FONT_SPEED).color(speed_color))
+                    .child(text("u/s").font(FONT_HUD_TAG).color(hud_muted()).pb(5.0)),
+            )
+            .child(
+                el()
+                    .key("spd-bar-track")
+                    .w_full()
+                    .h(4.0)
+                    .radius(2.0)
+                    .fill(Color::WHITE.alpha(0.12))
+                    .clip_rounded(2.0)
+                    .child(
+                        el()
+                            .key("spd-bar-fill")
+                            .w_frac(speed_bar_frac)
+                            .h_full()
+                            .fill(p.accent),
+                    ),
+            );
+
+        if !meta_parts.is_empty() {
+            speed_card = speed_card.child(
+                text(meta_parts.join("  •  "))
+                    .font(FONT_HUD_TAG)
+                    .color(hud_muted()),
+            );
+        }
+
+        bottom_center = bottom_center.child(speed_card);
+    }
+
+    if cfg.show_keypresses {
+        bottom_center = bottom_center.child(keypress_cluster(snap.keys, p, hair));
+    }
+
+    let hud_frame = col()
+        .key("hud-layout")
+        .w_full()
+        .h_full()
+        .padding(18.0)
+        .justify_between()
+        .child(
+            row()
+                .key("hud-top-row")
+                .w_full()
+                .justify_between()
+                .items_start()
+                .child(top_left)
+                .child(top_center)
+                .child(top_right),
+        )
+        .child(
+            row()
+                .key("hud-bottom-row")
+                .w_full()
+                .justify_center()
+                .child(bottom_center),
+        );
+
+    layer = layer.child(hud_frame);
+
+    // Finish banner overlay when run completes
+    if let Some(summary) = &snap.finish_summary {
+        let mut card = style_hud_card(
+            col()
+                .key("finish-banner")
+                .items_center()
+                .px(28.0)
+                .py(18.0)
+                .gap(6.0),
+            radius::LG,
+            p,
+            hair,
+        )
+        .border(p.stroke(hair), if summary.is_new_pb { p.accent } else { p.positive });
+
+        card = card
+            .child(
+                text(if snap.tutorial.is_some() { "ALL 4 LESSONS COMPLETE" } else if summary.is_new_pb { "NEW PERSONAL BEST" } else { "COURSE COMPLETE" })
+                    .font(FONT_HUD_TAG)
+                    .color(if summary.is_new_pb { p.accent } else { p.positive }),
+            )
+            .child(
+                text(format_surf_time(summary.time_secs))
+                    .font(FONT_FINISH_TIME)
+                    .color(hud_text()),
+            );
+
+        if let Some(d) = summary.pb_delta_secs {
+            card = card.child(
+                text(format!("{} VS PB", format_delta(d)))
+                    .font(FONT_HUD_META)
+                    .color(if d <= 0.0 { p.positive } else { p.negative }),
+            );
+        }
+
+        let mut summary_meta = Vec::new();
+        if let Some(start_xyz) = summary.start_speed_xyz {
+            summary_meta.push(format!("START {:.0} u/s", start_xyz));
+        }
+        summary_meta.push(format!("PEAK {:.0} u/s", summary.peak_speed));
+        summary_meta.push(format!("SYNC {:.0}%", summary.strafe_sync_pct));
+
+        card = card
+            .child(
+                text(summary_meta.join("  •  "))
+                    .font(FONT_HUD_TAG)
+                    .color(hud_muted()),
+            )
+            .child(
+                text(format!(
+                    "PRESS [{}] TO RUN AGAIN  •  [{}] COURSES  •  [{}] MENU",
+                    kb.display(BindAction::Restart),
+                    kb.display(BindAction::CourseSelect),
+                    kb.display(BindAction::Pause),
+                ))
+                .font(FONT_HUD_TAG)
+                .color(p.accent)
+                .mt(4.0),
+            );
+
+        layer = layer.child(
+            col()
+                .key("finish-banner-wrap")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .items_center()
+                .pt(120.0)
+                .child(card),
+        );
+    }
+
+    layer
+}
+
+fn keypress_cluster(k: KeyVisualState, p: ThemePalette, hair: f32) -> El {
+    let cap_rad = if p.radius_card == 0.0 { 0.0 } else { radius::SM };
+    let cap = |key: &str, label: &str, active: bool, w: f32| {
+        el()
+            .key(key)
+            .size(w, 26.0)
+            .center()
+            .radius(cap_rad)
+            .fill(if active { p.accent } else { hud_bg(p) })
+            .border(p.stroke(hair), if active { p.accent } else { hud_border(p) })
+            .child(
+                text(label)
+                    .font(FONT_KEY)
+                    .color(if active { p.accent_text } else { hud_muted() }),
+            )
     };
 
-    painter.rect_filled(rect, CornerRadius::same(1), fill);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(1),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::monospace(11.0),
-        text_color,
-    );
-}
-
-fn draw_surf_guide(ctx: &egui::Context) {
-    Area::new(Id::new("hud_surf_guide"))
-        .anchor(Align2::LEFT_TOP, vec2(20.0, 18.0))
-        .interactable(false)
-        .order(Order::Background)
-        .show(ctx, |ui| {
-            let response = Frame::NONE
-                .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::ZERO)
-                .inner_margin(Margin {
-                    left: 14,
-                    right: 14,
-                    top: 9,
-                    bottom: 9,
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(
-                        RichText::new("SURF BRIEFING")
-                            .size(10.0)
-                            .strong()
-                            .color(ACCENT_GOLD),
-                    );
-                    ui.add_space(2.0);
-                    draw_guide_line(ui, "HOLD [D] ON LEFT RAMP FACE  •  [A] ON RIGHT FACE");
-                    draw_guide_line(ui, "DO NOT HOLD [W] ON RAMPS");
-                    draw_guide_line(ui, "STEER SMOOTHLY WITH MOUSE  •  [Q]/[E] TURNBINDS");
-                    draw_guide_line(ui, "[SPACE] AUTO-BHOP  •  [R] RESTART  •  [F] FULLSCREEN  •  [ESC] SETTINGS");
-                });
-
-            let rect = response.response.rect;
-            let stripe = Rect::from_min_max(
-                rect.min,
-                Pos2::new(rect.left() + 2.0, rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(stripe, CornerRadius::ZERO, ACCENT_GOLD);
-        });
-}
-
-fn draw_guide_line(ui: &mut Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(10.5)
-            .monospace()
-            .color(TEXT_SECONDARY),
-    );
-}
-
-fn draw_finish_banner(ctx: &egui::Context, summary: &FinishSummary) {
-    Area::new(Id::new("hud_finish_banner"))
-        .anchor(Align2::RIGHT_TOP, vec2(-22.0, 18.0))
-        .interactable(false)
-        .order(Order::Background)
-        .show(ctx, |ui| {
-            let response = Frame::NONE
-                .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0_f32, ACCENT_GOLD))
-                .corner_radius(CornerRadius::ZERO)
-                .inner_margin(Margin {
-                    left: 18,
-                    right: 18,
-                    top: 12,
-                    bottom: 12,
-                })
-                .show(ui, |ui| {
-                    ui.set_min_width(250.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("RUN COMPLETE")
-                                .size(11.0)
-                                .strong()
-                                .color(ACCENT_GOLD),
-                        );
-                        if summary.is_new_pb {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    Frame::NONE
-                                        .fill(ACCENT_GOLD)
-                                        .corner_radius(CornerRadius::ZERO)
-                                        .inner_margin(Margin::symmetric(6, 1))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new("NEW PERSONAL BEST")
-                                                    .size(9.5)
-                                                    .strong()
-                                                    .color(Color32::from_rgb(12, 15, 20)),
-                                            );
-                                        });
-                                },
-                            );
-                        }
-                    });
-
-                    ui.label(
-                        RichText::new(format_surf_time(summary.time_secs))
-                            .size(30.0)
-                            .monospace()
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-
-                    if let Some(delta) = summary.pb_delta_secs {
-                        let (delta_text, delta_color) = if delta < 0.0 {
-                            (format!("{:.3}s VS PREVIOUS PB", delta), ACCENT_EMERALD)
-                        } else {
-                            (format!("+{:.3}s VS PB", delta), ACCENT_CORAL)
-                        };
-                        ui.label(
-                            RichText::new(delta_text)
-                                .size(11.0)
-                                .monospace()
-                                .strong()
-                                .color(delta_color),
-                        );
-                    }
-
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        draw_stat_chip(
-                            ui,
-                            "PEAK",
-                            &format!("{:.0} u/s", summary.peak_speed),
-                            TEXT_PRIMARY,
-                        );
-                        draw_stat_chip(
-                            ui,
-                            "SYNC",
-                            &format!("{:.0}%", summary.strafe_sync_pct),
-                            ACCENT_EMERALD,
-                        );
-                    });
-
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("[R] INSTANT RETRY   •   [ESC] MENU")
-                            .size(10.0)
-                            .monospace()
-                            .color(TEXT_SECONDARY),
-                    );
-                });
-
-            let rect = response.response.rect;
-            let stripe = Rect::from_min_max(
-                rect.min,
-                Pos2::new(rect.left() + 3.0, rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(stripe, CornerRadius::ZERO, ACCENT_GOLD);
-        });
-}
-
-fn draw_crosshair(ctx: &egui::Context) {
-    let center = ctx.screen_rect().center();
-    let painter = ctx.layer_painter(LayerId::new(
-        Order::Foreground,
-        Id::new("hud_center_crosshair"),
-    ));
-
-    let outer = Rect::from_center_size(center, vec2(4.0, 4.0));
-    let inner = Rect::from_center_size(center, vec2(2.0, 2.0));
-
-    painter.rect_filled(outer, CornerRadius::ZERO, rgba(0, 0, 0, 190));
-    painter.rect_filled(inner, CornerRadius::ZERO, Color32::WHITE);
+    col()
+        .key("keys-cluster")
+        .items_center()
+        .gap(4.0)
+        .child(
+            row()
+                .key("keys-r1")
+                .gap(4.0)
+                .child(cap("k-q", "Q", k.turn_left, 28.0))
+                .child(cap("k-w", "W", k.w, 28.0))
+                .child(cap("k-e", "E", k.turn_right, 28.0)),
+        )
+        .child(
+            row()
+                .key("keys-r2")
+                .gap(4.0)
+                .child(cap("k-a", "A", k.a, 28.0))
+                .child(cap("k-s", "S", k.s, 28.0))
+                .child(cap("k-d", "D", k.d, 28.0)),
+        )
+        .child(
+            row()
+                .key("keys-r3")
+                .gap(4.0)
+                .child(cap("k-ctrl", "CTRL", k.duck, 44.0))
+                .child(cap("k-spc", "JUMP", k.jump, 44.0)),
+        )
 }

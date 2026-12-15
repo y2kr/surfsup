@@ -1,6 +1,6 @@
 use super::map_parser::{MapBrush, MapEntity, ParsedMap};
 use super::{
-    Aabb, Level, MeshVertex, Plane, SolidBrush, SpawnPoint, TeleportDest, TriggerZone, ZoneKind,
+    Aabb, Lesson, Level, MeshVertex, Plane, SolidBrush, SpawnPoint, TeleportDest, TriggerZone, ZoneKind,
     material_to_color, prettify_level_id,
 };
 use glam::{DVec3, Vec3};
@@ -62,10 +62,23 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
                 if let Some(d) = entity.property("description") {
                     description = d.to_string();
                 }
-                compile_solid_entity(entity, &mut solid_brushes, &mut vertices, &mut indices)?;
+                compile_geometry(entity, Some(&mut solid_brushes), &mut vertices, &mut indices)?;
             }
             "func_detail" | "func_wall" => {
-                compile_solid_entity(entity, &mut solid_brushes, &mut vertices, &mut indices)?;
+                compile_geometry(entity, Some(&mut solid_brushes), &mut vertices, &mut indices)?;
+            }
+            "func_illusionary" => {
+                compile_geometry(entity, None, &mut vertices, &mut indices)?;
+            }
+            "trigger_lesson" => {
+                let lesson = match entity.property("lesson") {
+                    Some("coast") => Lesson::Coast,
+                    Some("left") => Lesson::Left,
+                    Some("right") => Lesson::Right,
+                    Some("switch") => Lesson::Switch,
+                    other => return Err(format!("Invalid trigger_lesson type {other:?}")),
+                };
+                triggers.push(compile_trigger_entity(entity, ZoneKind::Lesson(lesson))?);
             }
             "info_player_start" => {
                 let origin = parse_origin(entity)?;
@@ -110,6 +123,9 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
                     ZoneKind::Teleport {
                         target,
                         reset_velocity,
+                        targetname: None,
+                        start_disabled: false,
+                        filtername: None,
                     },
                 )?;
                 triggers.push(zone);
@@ -133,18 +149,21 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
         path: path.to_path_buf(),
         spawn,
         solid_brushes,
+        brush_bvh: None,
         triggers,
         teleport_dests,
+        activator_filters: HashMap::new(),
         vertices,
         indices,
         zone_vertices,
         zone_indices,
+        bsp_scene: None,
     })
 }
 
-fn compile_solid_entity(
+fn compile_geometry(
     entity: &MapEntity,
-    solid_brushes: &mut Vec<SolidBrush>,
+    mut solid_brushes: Option<&mut Vec<SolidBrush>>,
     vertices: &mut Vec<MeshVertex>,
     indices: &mut Vec<u32>,
 ) -> Result<(), String> {
@@ -157,7 +176,9 @@ fn compile_solid_entity(
             let color = material_to_color(&face.material);
             emit_face_polygon(&face.vertices, face.normal, color, vertices, indices);
         }
-        solid_brushes.push(compiled.solid);
+        if let Some(solids) = &mut solid_brushes {
+            solids.push(compiled.solid);
+        }
     }
     Ok(())
 }
@@ -272,7 +293,7 @@ fn compile_brush(brush: &MapBrush) -> Result<CompiledBrush, String> {
         }
     }
 
-    add_axial_bevel_planes(&mut solid_planes, bounds);
+    add_brush_bevels(&mut solid_planes, &compiled_faces, &unique_verts, bounds);
 
     Ok(CompiledBrush {
         solid: SolidBrush {
@@ -346,25 +367,97 @@ fn sort_polygon_ccw(verts: &mut [Vec3], normal: Vec3) {
 }
 
 fn push_unique_plane(planes: &mut Vec<Plane>, candidate: Plane) {
+    // Reject duplicates and near-identical normals (prevents Valve vbsp #1903
+    // duplicate-normal ramp-bump corruption on near-axial edges).
     let exists = planes.iter().any(|p| {
-        p.normal.dot(candidate.normal) > 0.9999 && (p.dist - candidate.dist).abs() < 0.01
+        let dot = p.normal.dot(candidate.normal);
+        (dot > 0.999 && (p.dist - candidate.dist).abs() < 0.05) || dot > 0.9999
     });
     if !exists {
         planes.push(candidate);
     }
 }
 
-fn add_axial_bevel_planes(planes: &mut Vec<Plane>, bounds: Aabb) {
-    let bevels = [
-        Plane::new(Vec3::X, bounds.max.x),
+/// Port of Valve `CMapFile::AddBrushBevels` (`utils/vbsp/map.cpp`).
+/// Adds axial bounding planes plus non-axial edge bevels so Minkowski-expanded
+/// AABB sweeps against angled/sloped surf ramps are exact without corner spikes.
+fn add_brush_bevels(
+    planes: &mut Vec<Plane>,
+    faces: &[CompiledFace],
+    unique_verts: &[DVec3],
+    bounds: Aabb,
+) {
+    let axial_bevels = [
         Plane::new(Vec3::NEG_X, -bounds.min.x),
-        Plane::new(Vec3::Y, bounds.max.y),
+        Plane::new(Vec3::X, bounds.max.x),
         Plane::new(Vec3::NEG_Y, -bounds.min.y),
-        Plane::new(Vec3::Z, bounds.max.z),
+        Plane::new(Vec3::Y, bounds.max.y),
         Plane::new(Vec3::NEG_Z, -bounds.min.z),
+        Plane::new(Vec3::Z, bounds.max.z),
     ];
-    for bevel in bevels {
+    for bevel in axial_bevels {
         push_unique_plane(planes, bevel);
+    }
+
+    // Pure axial box needs no edge bevels.
+    if planes.len() == 6
+        && planes
+            .iter()
+            .all(|p| p.normal.x.abs() > 0.9999 || p.normal.y.abs() > 0.9999 || p.normal.z.abs() > 0.9999)
+    {
+        return;
+    }
+
+    let cardinal_axes = [
+        Vec3::NEG_X,
+        Vec3::X,
+        Vec3::NEG_Y,
+        Vec3::Y,
+        Vec3::NEG_Z,
+        Vec3::Z,
+    ];
+
+    let verts_f32: Vec<Vec3> = unique_verts.iter().map(|v| v.as_vec3()).collect();
+
+    for face in faces {
+        let n_verts = face.vertices.len();
+        if n_verts < 2 {
+            continue;
+        }
+        for j in 0..n_verts {
+            let k = (j + 1) % n_verts;
+            let edge = face.vertices[j] - face.vertices[k];
+            let edge_len = edge.length();
+            if edge_len < 0.5 {
+                continue;
+            }
+            let vec = edge / edge_len;
+
+            // Only test non-axial edges.
+            if vec.x.abs() > 0.9999 || vec.y.abs() > 0.9999 || vec.z.abs() > 0.9999 {
+                continue;
+            }
+
+            for &axis_dir in &cardinal_axes {
+                let cross = vec.cross(axis_dir);
+                let cross_len = cross.length();
+                if cross_len < 0.5 {
+                    continue;
+                }
+                let normal = cross / cross_len;
+                let dist = face.vertices[j].dot(normal);
+
+                // Proper outer-hull bevel iff every vertex of the brush is behind this plane.
+                let all_behind = verts_f32
+                    .iter()
+                    .all(|&v| normal.dot(v) - dist <= 0.1);
+                if !all_behind {
+                    continue;
+                }
+
+                push_unique_plane(planes, Plane::new(normal, dist));
+            }
+        }
     }
 }
 
@@ -784,9 +877,9 @@ mod tests {
                 .iter()
                 .filter(|p| p.normal.z > 0.5 && p.normal.z < 0.65)
                 .count();
-            sloped == 2
+            sloped >= 2
         });
-        assert!(has_surf_ramp, "level should contain a 2-sided surf ramp");
+        assert!(has_surf_ramp, "level should contain a 2-sided surf ramp with bevels");
 
         verify_mesh_ccw(&level.vertices, &level.indices);
         verify_mesh_ccw(&level.zone_vertices, &level.zone_indices);

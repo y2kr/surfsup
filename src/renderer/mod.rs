@@ -1,10 +1,16 @@
+mod bsp_renderer;
 pub mod camera;
+pub mod ui_fx;
+mod viewmodel;
 
 pub use camera::CameraUniform;
 
 use crate::level::{Level, MeshVertex};
+use crate::ui::UiState;
+use glam::Vec3;
+use rune::wgpu;
+use rune::wgpu::util::DeviceExt;
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
@@ -17,6 +23,60 @@ const SKY_CLEAR_COLOR: wgpu::Color = wgpu::Color {
     a: 1.0,
 };
 
+#[derive(Debug, Clone, Copy)]
+pub struct WorldCameraParams {
+    pub eye_pos: Vec3,
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub fov_y_deg: f32,
+    pub kitsune_alpha: f32,
+}
+
+impl Default for WorldCameraParams {
+    fn default() -> Self {
+        Self {
+            eye_pos: Vec3::ZERO,
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            fov_y_deg: 90.0,
+            kitsune_alpha: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum Shader {
+    World,
+    Bsp,
+    Viewmodel,
+}
+
+impl Shader {
+    pub fn initial(self) -> std::borrow::Cow<'static, str> {
+        // A restart may coincide with a broken shader saved on disk. Start with
+        // the last validated version, then let the watcher try the current file.
+        #[cfg(feature = "hot-reload")]
+        if let Ok(source) = std::env::var(self.env_key()) {
+            return source.into();
+        }
+        match self {
+            Self::World => include_str!("shader.wgsl"),
+            Self::Bsp => include_str!("bsp.wgsl"),
+            Self::Viewmodel => include_str!("viewmodel.wgsl"),
+        }.into()
+    }
+}
+
+#[cfg(feature = "hot-reload")]
+fn validated<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, wgpu::Error> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let candidate = build();
+    match pollster::block_on(scope.pop()) {
+        Some(error) => Err(error),
+        None => Ok(candidate),
+    }
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -25,6 +85,8 @@ pub struct Renderer {
     size: PhysicalSize<u32>,
     depth_view: wgpu::TextureView,
     world_pipeline: wgpu::RenderPipeline,
+    bsp_renderer: bsp_renderer::BspRenderer,
+    viewmodel: viewmodel::Viewmodel,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     world_vb: Option<wgpu::Buffer>,
@@ -33,16 +95,18 @@ pub struct Renderer {
     zone_vb: Option<wgpu::Buffer>,
     zone_ib: Option<wgpu::Buffer>,
     zone_index_count: u32,
-    egui_renderer: egui_wgpu::Renderer,
+    rune_ui: rune::render::Renderer,
+    ui_fx: ui_fx::UiFxCompositor,
+    rune_atlas_attached: bool,
 }
 
 impl Renderer {
     pub fn new(window: Arc<Window>) -> Result<Self, String> {
         let size = window.inner_size();
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
 
         let surface = instance
@@ -53,18 +117,18 @@ impl Renderer {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         }))
-        .ok_or_else(|| "Failed to find a suitable GPU adapter".to_string())?;
+        .map_err(|e| format!("Failed to find a suitable GPU adapter: {e}"))?;
 
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("surfsup_device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::default(),
-            },
-            None,
-        ))
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("surfsup_device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::default(),
+            trace: wgpu::Trace::Off,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        }))
         .map_err(|e| format!("Failed to create wgpu device: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
@@ -72,11 +136,13 @@ impl Renderer {
             return Err("Surface reported no supported texture formats".to_string());
         }
 
+        // Prefer non-sRGB BGRA8/RGBA8 when available so Rune's color-space blending matches native windows,
+        // falling back cleanly to the first supported surface format.
         let surface_format = caps
             .formats
             .iter()
             .copied()
-            .find(|f| f.is_srgb())
+            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb))
             .unwrap_or(caps.formats[0]);
 
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
@@ -85,9 +151,15 @@ impl Renderer {
             wgpu::PresentMode::Fifo
         };
 
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format: surface_format,
+            color_space: Default::default(),
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode,
@@ -115,7 +187,7 @@ impl Renderer {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: None,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<CameraUniform>() as u64),
                     },
                     count: None,
                 }],
@@ -130,15 +202,54 @@ impl Renderer {
             }],
         });
 
+        let world_pipeline = Self::world_pipeline(
+            &device, config.format, &camera_bind_group_layout, &Shader::World.initial(),
+        );
+
+        let bsp_renderer = bsp_renderer::BspRenderer::new(&device, &queue, config.format);
+        let viewmodel = viewmodel::Viewmodel::new(&device, &queue, config.format);
+        let rune_ui = rune::render::Renderer::new(&device, config.format);
+        let ui_fx = ui_fx::UiFxCompositor::new(&adapter, &device, config.format);
+
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            size,
+            depth_view,
+            world_pipeline,
+            bsp_renderer,
+            viewmodel,
+            camera_buffer,
+            camera_bind_group,
+            world_vb: None,
+            world_ib: None,
+            world_index_count: 0,
+            zone_vb: None,
+            zone_ib: None,
+            zone_index_count: 0,
+            rune_ui,
+            ui_fx,
+            rune_atlas_attached: false,
+        })
+    }
+
+    fn world_pipeline(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        camera_bind_group_layout: &wgpu::BindGroupLayout,
+        source: &str,
+    ) -> wgpu::RenderPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world_shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world_pipeline_layout"),
-            bind_group_layouts: &[&camera_bind_group_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(camera_bind_group_layout)],
+            immediate_size: 0,
         });
 
         let vertex_layout = wgpu::VertexBufferLayout {
@@ -151,13 +262,13 @@ impl Renderer {
             ],
         };
 
-        let world_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("world_render_pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[vertex_layout],
+                buffers: &[Some(vertex_layout)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             primitive: wgpu::PrimitiveState {
@@ -171,8 +282,8 @@ impl Renderer {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -185,36 +296,31 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
+                    format,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
-        });
-
-        let egui_renderer = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
-
-        Ok(Self {
-            surface,
-            device,
-            queue,
-            config,
-            size,
-            depth_view,
-            world_pipeline,
-            camera_buffer,
-            camera_bind_group,
-            world_vb: None,
-            world_ib: None,
-            world_index_count: 0,
-            zone_vb: None,
-            zone_ib: None,
-            zone_index_count: 0,
-            egui_renderer,
         })
+    }
+
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn reload_shader(&mut self, shader: Shader, source: &str) -> Result<(), wgpu::Error> {
+        let device = &self.device;
+        let format = self.config.format;
+        match shader {
+            Shader::World => {
+                self.world_pipeline = validated(device, || {
+                    Self::world_pipeline(device, format, &self.world_pipeline.get_bind_group_layout(0), source)
+                })?;
+            }
+            Shader::Bsp => self.bsp_renderer.reload(device, format, source)?,
+            Shader::Viewmodel => self.viewmodel.reload(device, format, source)?,
+        }
+        Ok(())
     }
 
     pub fn resize(&mut self, new_size: PhysicalSize<u32>) {
@@ -230,6 +336,12 @@ impl Renderer {
     }
 
     pub fn upload_level(&mut self, level: &Level) {
+        if let Some(bsp_scene) = &level.bsp_scene {
+            self.bsp_renderer.upload(&self.device, &self.queue, bsp_scene);
+        } else {
+            self.bsp_renderer.clear();
+        }
+
         if !level.vertices.is_empty() && !level.indices.is_empty() {
             let vb = self
                 .device
@@ -280,12 +392,17 @@ impl Renderer {
     }
 
     pub fn clear_level(&mut self) {
+        self.bsp_renderer.clear();
         self.world_vb = None;
         self.world_ib = None;
         self.world_index_count = 0;
         self.zone_vb = None;
         self.zone_ib = None;
         self.zone_index_count = 0;
+    }
+
+    pub(crate) fn update_knife(&self, knife: &crate::knife::Knife) {
+        self.viewmodel.update(&self.queue, self.aspect_ratio(), knife.pose());
     }
 
     pub fn aspect_ratio(&self) -> f32 {
@@ -296,19 +413,38 @@ impl Renderer {
         self.size
     }
 
+    /// Returns `true` if the surface needs to be reconfigured (e.g. after resize/outdated).
+    #[allow(clippy::too_many_arguments)]
     pub fn render_frame(
         &mut self,
         draw_world: bool,
         camera: CameraUniform,
-        egui_ctx: &egui::Context,
-        full_output: egui::FullOutput,
-        pixels_per_point: f32,
-    ) -> Result<(), wgpu::SurfaceError> {
+        world_cam: WorldCameraParams,
+        ui_time: f32,
+        cursor_logical: Option<(f32, f32)>,
+        ui_rt: &mut rune::Runtime<UiState>,
+    ) -> bool {
         if self.size.width == 0 || self.size.height == 0 {
-            return Ok(());
+            return false;
         }
 
-        let output = self.surface.get_current_texture()?;
+        if !self.rune_atlas_attached {
+            self.rune_ui.attach_text(&mut ui_rt.text.atlas);
+            self.rune_atlas_attached = true;
+        }
+
+        let output = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                return true;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Validation => {
+                return false;
+            }
+        };
         let frame_view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -316,55 +452,54 @@ impl Renderer {
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
 
-        let paint_jobs = egui_ctx.tessellate(full_output.shapes, pixels_per_point);
-        let screen_descriptor = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [self.config.width, self.config.height],
-            pixels_per_point,
-        };
-
-        for (id, image_delta) in &full_output.textures_delta.set {
-            self.egui_renderer
-                .update_texture(&self.device, &self.queue, *id, image_delta);
-        }
-
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame_command_encoder"),
             });
 
-        let extra_cmd_buffers = self.egui_renderer.update_buffers(
-            &self.device,
-            &self.queue,
-            &mut encoder,
-            &paint_jobs,
-            &screen_descriptor,
-        );
-
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("world_render_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &frame_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(SKY_CLEAR_COLOR),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+        if draw_world {
+            if self.bsp_renderer.is_loaded() {
+                let aspect = self.aspect_ratio();
+                self.bsp_renderer.render(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &frame_view,
+                    &self.depth_view,
+                    world_cam.eye_pos,
+                    world_cam.yaw_deg,
+                    world_cam.pitch_deg,
+                    world_cam.fov_y_deg,
+                    aspect,
+                    ui_time,
+                    world_cam.kitsune_alpha,
+                );
+            } else {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("world_render_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &frame_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(SKY_CLEAR_COLOR),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                occlusion_query_set: None,
-                timestamp_writes: None,
-            });
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
 
-            if draw_world {
                 pass.set_pipeline(&self.world_pipeline);
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
 
@@ -384,39 +519,28 @@ impl Renderer {
                     }
                 }
             }
+            self.viewmodel.draw(&mut encoder, &frame_view, &self.depth_view);
         }
 
-        {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("egui_render_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &frame_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-            });
+        // Upload Rune glyph atlas & UI instances, run rune-fx / rune-light passes, and draw over the world (or menu)
+        self.ui_fx.render_ui(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &frame_view,
+            self.config.format,
+            (self.config.width, self.config.height),
+            draw_world,
+            ui_time,
+            cursor_logical,
+            &mut self.rune_ui,
+            ui_rt,
+        );
 
-            let mut egui_pass = pass.forget_lifetime();
-            self.egui_renderer
-                .render(&mut egui_pass, &paint_jobs, &screen_descriptor);
-        }
+        self.rune_ui.submit(&self.queue, encoder);
+        self.queue.present(output);
 
-        let mut cmd_buffers = extra_cmd_buffers;
-        cmd_buffers.push(encoder.finish());
-        self.queue.submit(cmd_buffers);
-        output.present();
-
-        for id in &full_output.textures_delta.free {
-            self.egui_renderer.free_texture(id);
-        }
-
-        Ok(())
+        false
     }
 }
 
@@ -436,4 +560,190 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
         view_formats: &[],
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+#[cfg(test)]
+mod rune_preview_tests {
+    use crate::config::{GameConfig, MenuTheme};
+    use crate::game::AppScreen;
+    use crate::level::discover_levels;
+    use crate::persistence::{LevelRecord, RecordsStore};
+    use crate::ui::{ui_view, UiState};
+    use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
+    use rune::{Env, Runtime};
+    use std::path::Path;
+
+    #[test]
+    #[ignore]
+    fn render_rune_theme_previews() {
+        let out_dir = std::env::var("RUNE_PREVIEW_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        let gpu = Gpu::headless();
+        let (w, h) = (1280u32, 720u32);
+        let levels = discover_levels(Path::new("levels"));
+        let mut records = RecordsStore::default();
+        records.levels.insert(
+            "01_single_ramp".to_string(),
+            LevelRecord {
+                best_time_secs: 3.390,
+                best_peak_speed: 908.0,
+                completions: 10,
+            },
+        );
+        records.levels.insert(
+            "02_switchback".to_string(),
+            LevelRecord {
+                best_time_secs: 7.530,
+                best_peak_speed: 1115.0,
+                completions: 4,
+            },
+        );
+
+        let mut ui = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        let mut ui_fx = super::ui_fx::UiFxCompositor::new(&gpu.adapter, &gpu.device, OFFSCREEN_FORMAT);
+        let off = Offscreen::new(&gpu.device, w, h);
+
+        use crate::ui::{SidebarTab, admin::Preview};
+        let previews = MenuTheme::ALL.into_iter().map(|theme| (theme, None, Preview::Courses)).chain([
+            (MenuTheme::Pacific, Some(SidebarTab::Presets), Preview::Courses),
+            (MenuTheme::Pacific, Some(SidebarTab::Tune), Preview::Courses),
+            (MenuTheme::Porcelain, Some(SidebarTab::Tune), Preview::Pause),
+            (MenuTheme::LiquidGlass, Some(SidebarTab::Tune), Preview::Hud),
+            (MenuTheme::MidnightAmber, Some(SidebarTab::Settings), Preview::Courses),
+        ]);
+        for (theme, tab, preview) in previews {
+            let mut cfg = GameConfig::default();
+            cfg.theme = theme;
+            let mut state = UiState::new(levels.clone(), records.clone(), cfg);
+            if let Some(tab) = tab {
+                state.admin_open = true;
+                state.sidebar_tab = tab;
+                state.preview = preview;
+            }
+            let mut rt = Runtime::new(
+                state,
+                ui_view,
+                (w as f32, h as f32),
+                Env {
+                    system_dark: theme.is_dark(),
+                    scale: 1.0,
+                },
+            );
+            rt.track_marks = true;
+            ui.attach_text(&mut rt.text.atlas);
+            rt.frame(0.0);
+            rt.frame(0.5);
+
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            ui_fx.render_ui(
+                &gpu.device,
+                &gpu.queue,
+                &mut enc,
+                &off.view,
+                OFFSCREEN_FORMAT,
+                (w, h),
+                false,
+                1.4,
+                Some((895.0, 315.0)),
+                &mut ui,
+                &mut rt,
+            );
+            off.copy(&mut enc);
+            ui.submit(&gpu.queue, enc);
+            let rgba = off.read(&gpu.device);
+            let name = match tab {
+                Some(tab) => format!("admin_{tab:?}_{preview:?}"),
+                None => theme.name().to_ascii_lowercase().replace(' ', "_"),
+            };
+            let path = format!("{out_dir}/menu_{name}.png");
+            let _ = rune::render::write_png(Path::new(&path), w, h, &rgba);
+            println!("Rendered {path}");
+        }
+
+        // Also render Liquid Glass Pause Menu preview over dark backdrop
+        let mut cfg = GameConfig::default();
+        cfg.theme = MenuTheme::LiquidGlass;
+        let mut state = UiState::new(levels, records, cfg);
+        state.screen = AppScreen::Paused;
+        state.hud = Some(crate::ui::admin::sample_run(state.config.tick_rate));
+        let mut rt = Runtime::new(
+            state,
+            ui_view,
+            (w as f32, h as f32),
+            Env { system_dark: true, scale: 1.0 },
+        );
+        rt.track_marks = true;
+        ui.attach_text(&mut rt.text.atlas);
+        rt.frame(0.0);
+        rt.frame(0.5);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        ui_fx.render_ui(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            &off.view,
+            OFFSCREEN_FORMAT,
+            (w, h),
+            false,
+            1.4,
+            Some((640.0, 360.0)),
+            &mut ui,
+            &mut rt,
+        );
+        off.copy(&mut enc);
+        ui.submit(&gpu.queue, enc);
+        let rgba = off.read(&gpu.device);
+        let path = format!("{out_dir}/menu_pause.png");
+        let _ = rune::render::write_png(Path::new(&path), w, h, &rgba);
+        println!("Rendered {path}");
+
+        // Also render Level Select (Liquid Metal) with the Keybinds rebind tab open
+        let mut kb_cfg = GameConfig::default();
+        kb_cfg.theme = MenuTheme::LiquidMetal;
+        kb_cfg.keybinds.assign(
+            crate::config::BindAction::TurnLeft,
+            crate::config::InputBind::Mouse(crate::config::MouseBind::Back),
+        );
+        kb_cfg.keybinds.assign(
+            crate::config::BindAction::TurnRight,
+            crate::config::InputBind::Mouse(crate::config::MouseBind::Forward),
+        );
+        let mut kb_state = UiState::new(
+            discover_levels(Path::new("levels")),
+            RecordsStore::default(),
+            kb_cfg,
+        );
+        kb_state.admin_open = true;
+        kb_state.sidebar_tab = crate::ui::SidebarTab::Keybinds;
+        kb_state.listening_bind = Some(crate::config::BindAction::CourseSelect);
+        let mut rt = Runtime::new(
+            kb_state,
+            ui_view,
+            (w as f32, h as f32),
+            Env { system_dark: true, scale: 1.0 },
+        );
+        rt.track_marks = true;
+        ui.attach_text(&mut rt.text.atlas);
+        rt.frame(0.0);
+        rt.frame(0.5);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        ui_fx.render_ui(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            &off.view,
+            OFFSCREEN_FORMAT,
+            (w, h),
+            false,
+            1.4,
+            Some((640.0, 360.0)),
+            &mut ui,
+            &mut rt,
+        );
+        off.copy(&mut enc);
+        ui.submit(&gpu.queue, enc);
+        let rgba = off.read(&gpu.device);
+        let path = format!("{out_dir}/menu_keybinds.png");
+        let _ = rune::render::write_png(Path::new(&path), w, h, &rgba);
+        println!("Rendered {path}");
+    }
 }

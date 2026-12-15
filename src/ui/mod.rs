@@ -1,118 +1,155 @@
+pub(crate) mod admin;
+pub mod fx_tags;
 pub mod hud;
 pub mod menus;
+pub mod theme;
 
-use crate::config::GameConfig;
+use crate::config::{BindAction, GameConfig, MenuTheme};
 use crate::game::{AppScreen, HudSnapshot, UiAction};
 use crate::level::LevelEntry;
 use crate::persistence::RecordsStore;
-use egui::{Color32, CornerRadius, Shadow, Stroke, Visuals};
+use rune::tok::motion;
+use rune::{Color, Cx, El, Tx, el};
 
-pub(crate) const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
-    let pr = ((r as u16 * a as u16 + 127) / 255) as u8;
-    let pg = ((g as u16 * a as u16 + 127) / 255) as u8;
-    let pb = ((b as u16 * a as u16 + 127) / 255) as u8;
-    Color32::from_rgba_premultiplied(pr, pg, pb, a)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarTab {
+    #[default]
+    Presets,
+    Tune,
+    Settings,
+    Keybinds,
 }
 
-pub(crate) const PANEL_BG: Color32 = rgba(12, 15, 20, 198);
-pub(crate) const PANEL_BG_SOLID: Color32 = rgba(15, 19, 25, 240);
-pub(crate) const PANEL_ELEVATED: Color32 = rgba(24, 30, 40, 235);
-pub(crate) const SCREEN_BG: Color32 = Color32::from_rgb(13, 16, 22);
-pub(crate) const BACKDROP_DIM: Color32 = rgba(8, 10, 14, 165);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PauseTab {
+    #[default]
+    Overview,
+    Settings,
+    Keybinds,
+}
 
-pub(crate) const BORDER_SUBTLE: Color32 = rgba(255, 255, 255, 38);
-pub(crate) const BORDER_STRONG: Color32 = rgba(255, 255, 255, 92);
+/// Complete reactive state owned by `rune::Runtime<UiState>`.
+pub struct UiState {
+    pub screen: AppScreen,
+    pub levels: Vec<LevelEntry>,
+    pub records: RecordsStore,
+    pub config: GameConfig,
+    pub config_dirty: bool,
+    pub pending_action: UiAction,
+    pub hud: Option<HudSnapshot>,
+    pub status_error: Option<String>,
+    pub admin_open: bool,
+    color_target: admin::ColorTarget,
+    pub(crate) preview: admin::Preview,
+    pub sidebar_tab: SidebarTab,
+    pub pause_tab: PauseTab,
+    /// When `Some(action)`, the app is listening for the next keyboard key, mouse button, or scroll.
+    pub listening_bind: Option<BindAction>,
+}
 
-pub(crate) const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 244, 247);
-pub(crate) const TEXT_SECONDARY: Color32 = Color32::from_rgb(142, 153, 168);
-pub(crate) const TEXT_MUTED: Color32 = Color32::from_rgb(96, 106, 120);
+impl UiState {
+    pub fn new(levels: Vec<LevelEntry>, records: RecordsStore, config: GameConfig) -> Self {
+        Self {
+            screen: AppScreen::LevelSelect,
+            levels,
+            records,
+            config,
+            config_dirty: false,
+            pending_action: UiAction::None,
+            hud: None,
+            status_error: None,
+            admin_open: false,
+            color_target: admin::ColorTarget::Accent,
+            preview: admin::Preview::Courses,
+            sidebar_tab: SidebarTab::Presets,
+            pause_tab: PauseTab::Overview,
+            listening_bind: None,
+        }
+    }
 
-pub(crate) const ACCENT_GOLD: Color32 = Color32::from_rgb(226, 178, 78);
-pub(crate) const ACCENT_EMERALD: Color32 = Color32::from_rgb(60, 208, 112);
-pub(crate) const ACCENT_CORAL: Color32 = Color32::from_rgb(224, 82, 82);
-pub(crate) const ACCENT_STEEL: Color32 = Color32::from_rgb(112, 158, 206);
+    pub fn toggle_admin(&mut self) {
+        if self.screen == AppScreen::LevelSelect {
+            self.admin_open = !self.admin_open;
+            self.listening_bind = None;
+        }
+    }
 
-pub fn apply_bf1_theme(ctx: &egui::Context) {
-    let mut visuals = Visuals::dark();
+    pub fn set_theme(&mut self, theme: MenuTheme, tx: &mut Tx) {
+        if self.admin_open && self.screen == AppScreen::LevelSelect && self.config.theme != theme {
+            self.config.theme = theme;
+            self.config_dirty = true;
+            tx.color_motion(motion::CALM);
+        }
+    }
 
-    visuals.dark_mode = true;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.window_fill = PANEL_BG_SOLID;
-    visuals.panel_fill = SCREEN_BG;
-    visuals.faint_bg_color = rgba(255, 255, 255, 8);
-    visuals.extreme_bg_color = Color32::from_rgb(9, 11, 16);
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.window_shadow = Shadow::NONE;
-    visuals.popup_shadow = Shadow::NONE;
-    visuals.window_corner_radius = CornerRadius::same(1);
-    visuals.menu_corner_radius = CornerRadius::same(1);
+    pub fn take_action(&mut self) -> UiAction {
+        std::mem::replace(&mut self.pending_action, UiAction::None)
+    }
 
-    visuals.selection.bg_fill = rgba(226, 178, 78, 55);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_GOLD);
+    pub fn take_config_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.config_dirty, false)
+    }
+}
 
-    visuals.widgets.noninteractive.bg_fill = PANEL_BG;
-    visuals.widgets.noninteractive.weak_bg_fill = PANEL_BG;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(1);
+/// Root Rune view function rendering menus and/or the transparent in-game Surf HUD.
+pub fn ui_view(s: &UiState, cx: &mut Cx<UiState>) -> El {
+    let p = s.config.palette();
+    let hair = (1.0 / cx.env().scale).max(0.5);
 
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(22, 27, 36);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(22, 27, 36);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(1);
-
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 41, 54);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(34, 41, 54);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_GOLD);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(1);
-    visuals.widgets.hovered.expansion = 0.0;
-
-    visuals.widgets.active.bg_fill = Color32::from_rgb(46, 54, 68);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(46, 54, 68);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_GOLD);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, ACCENT_GOLD);
-    visuals.widgets.active.corner_radius = CornerRadius::same(1);
-    visuals.widgets.active.expansion = 0.0;
-
-    visuals.widgets.open.bg_fill = Color32::from_rgb(30, 36, 48);
-    visuals.widgets.open.weak_bg_fill = Color32::from_rgb(30, 36, 48);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.open.corner_radius = CornerRadius::same(1);
-
-    ctx.set_visuals(visuals);
-
-    ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(14.0, 8.0);
-        style.spacing.slider_width = 210.0;
-        style.spacing.interact_size = egui::vec2(36.0, 22.0);
+    let mut root = el().key("root").w_full().h_full().fill(match s.screen {
+        AppScreen::LevelSelect => p.bg,
+        AppScreen::Playing | AppScreen::Paused => Color::TRANSPARENT,
     });
-}
 
-pub fn build_ui(
-    ctx: &egui::Context,
-    screen: AppScreen,
-    levels: &[LevelEntry],
-    records: &RecordsStore,
-    config: &mut GameConfig,
-    hud_snapshot: Option<&HudSnapshot>,
-) -> (UiAction, bool) {
-    match screen {
-        AppScreen::LevelSelect => menus::draw_level_select(ctx, levels, records, config),
+    match s.screen {
+        AppScreen::LevelSelect => {
+            root = root.child(menus::level_select_view(s, p, hair, cx.window_size().0));
+        }
         AppScreen::Playing => {
-            if let Some(snap) = hud_snapshot {
-                hud::draw_hud(ctx, snap, &config.hud, false);
+            if let Some(snap) = &s.hud {
+                root = root.child(hud::hud_view(
+                    snap,
+                    &s.config.hud,
+                    &s.config.keybinds,
+                    p,
+                    hair,
+                    false,
+                ));
             }
-            (UiAction::None, false)
         }
         AppScreen::Paused => {
-            if let Some(snap) = hud_snapshot {
-                hud::draw_hud(ctx, snap, &config.hud, true);
+            if let Some(snap) = &s.hud {
+                root = root.child(hud::hud_view(
+                    snap,
+                    &s.config.hud,
+                    &s.config.keybinds,
+                    p,
+                    hair,
+                    true,
+                ));
             }
-            menus::draw_pause_menu(ctx, hud_snapshot, config)
+            root = root.child(menus::pause_menu_view(s, p, hair));
         }
+    }
+
+    if let Some(err) = &s.status_error {
+        root = root.child(menus::error_toast(err, p));
+    }
+
+    root
+}
+
+pub fn format_surf_time(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    let mins = (clamped / 60.0).floor() as u64;
+    let rem = clamped - (mins as f64) * 60.0;
+    format!("{mins:02}:{rem:06.3}")
+}
+
+pub fn format_delta(delta_secs: f64) -> String {
+    if delta_secs <= 0.0 {
+        format!("-{:.3}s", delta_secs.abs())
+    } else {
+        format!("+{:.3}s", delta_secs)
     }
 }
