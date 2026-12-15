@@ -1,0 +1,5 @@
+/target
+/surfsup_config.json
+/surfsup_records.json
+*.swp
+.DS_Store

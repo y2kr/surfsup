@@ -1,0 +1,54 @@
+@BaseClass = Angle
+[
+    angle(angle) : "Facing yaw in degrees (0 = +X, 90 = +Y)" : 0
+]
+
+@BaseClass = Targetname
+[
+    targetname(target_source) : "Name"
+]
+
+@SolidClass = worldspawn : "World entity"
+[
+    message(string) : "Map display name" : ""
+    author(string) : "Map author" : ""
+    description(string) : "Map description" : ""
+]
+
+@SolidClass color(180 180 220) = func_detail : "Detail solid brush (same collision and rendering as world brushes)"
+[
+]
+
+@SolidClass color(180 180 220) = func_wall : "Solid wall brush"
+[
+]
+
+@PointClass base(Angle) size(-16 -16 0, 16 16 72) color(0 255 96) = info_player_start : "Player spawn point (origin is at player feet; place 2 units above floor)"
+[
+]
+
+@PointClass base(Angle, Targetname) size(-16 -16 0, 16 16 72) color(80 160 255) = info_teleport_destination : "Destination point for trigger_teleport"
+[
+]
+
+@SolidClass color(40 220 110) = trigger_start : "Start zone (timer resets inside, starts on exit)"
+[
+]
+
+@SolidClass color(245 195 50) = trigger_finish : "Finish zone (stops timer and records run on entry)"
+[
+]
+
+@SolidClass color(220 50 50) = trigger_fail : "Fail zone (teleports player back to start)"
+[
+]
+
+@SolidClass color(80 160 255) = trigger_teleport : "Teleport volume"
+[
+    target(target_destination) : "Target info_teleport_destination name" : ""
+    reset_velocity(choices) : "Reset player velocity on teleport" : 1 =
+    [
+        1 : "Yes (reset velocity to 0)"
+        0 : "No (preserve velocity)"
+    ]
+]
