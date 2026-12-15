@@ -439,7 +439,7 @@ fn draw_surf_guide(ctx: &egui::Context) {
                     draw_guide_line(ui, "HOLD [D] ON LEFT RAMP FACE  •  [A] ON RIGHT FACE");
                     draw_guide_line(ui, "DO NOT HOLD [W] ON RAMPS");
                     draw_guide_line(ui, "STEER SMOOTHLY WITH MOUSE  •  [Q]/[E] TURNBINDS");
-                    draw_guide_line(ui, "[SPACE] AUTO-BHOP  •  [R] RESTART  •  [ESC] SETTINGS");
+                    draw_guide_line(ui, "[SPACE] AUTO-BHOP  •  [R] RESTART  •  [F] FULLSCREEN  •  [ESC] SETTINGS");
                 });
 
             let rect = response.response.rect;

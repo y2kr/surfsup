@@ -17,7 +17,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 pub struct SurfApp {
     window: Option<Arc<Window>>,
@@ -155,6 +155,17 @@ impl SurfApp {
                 log::error!("Failed to load level {}: {}", path.display(), err);
                 self.status_error = Some(err);
             }
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        if window.fullscreen().is_some() {
+            window.set_fullscreen(None);
+        } else {
+            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
         }
     }
 
@@ -449,6 +460,10 @@ impl ApplicationHandler for SurfApp {
                             },
                             KeyCode::KeyR if self.screen == AppScreen::Playing => {
                                 self.restart_current_run();
+                                return;
+                            }
+                            KeyCode::KeyF if !self.egui_ctx.wants_keyboard_input() => {
+                                self.toggle_fullscreen();
                                 return;
                             }
                             _ => {}
