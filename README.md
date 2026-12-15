@@ -1,6 +1,6 @@
 # surfsup
 
-A Counter-Strike: Source-style surf game built from scratch in Rust for Linux.
+CS Source-style surfing in Rust for Linux.
 
 ## Run
 
