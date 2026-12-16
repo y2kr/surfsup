@@ -21,6 +21,8 @@ serde_json = "1"
 log = "0.4"
 env_logger = "0.11"
 soloud = "1.1.1"
+flate2 = "1"
+crc32fast = "1"
 
 [patch.crates-io]
 wgpu = { git = "https://github.com/anomalyco/rune", rev = "59107d99d40c59ebcaa5159d7ff6b11b59f6dcff" }

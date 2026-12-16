@@ -13,6 +13,8 @@
     message(string) : "Map display name" : ""
     author(string) : "Map author" : ""
     description(string) : "Map description" : ""
+    tier(integer) : "Difficulty tier (1-6)" : 1
+    platinum_time(string) : "Hidden Platinum target time in seconds (Gold/Silver/Bronze derived)" : ""
 ]
 
 @SolidClass color(180 180 220) = func_detail : "Detail solid brush (same collision and rendering as world brushes)"

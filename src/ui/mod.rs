@@ -38,8 +38,10 @@ pub struct UiState {
     pub pending_action: UiAction,
     pub hud: Option<HudSnapshot>,
     pub status_error: Option<String>,
+    pub import_status: Option<String>,
     pub admin_open: bool,
     color_target: admin::ColorTarget,
+    tune_section: admin::TuneSection,
     pub(crate) preview: admin::Preview,
     pub sidebar_tab: SidebarTab,
     pub pause_tab: PauseTab,
@@ -58,8 +60,10 @@ impl UiState {
             pending_action: UiAction::None,
             hud: None,
             status_error: None,
+            import_status: None,
             admin_open: false,
             color_target: admin::ColorTarget::Accent,
+            tune_section: admin::TuneSection::All,
             preview: admin::Preview::Courses,
             sidebar_tab: SidebarTab::Presets,
             pause_tab: PauseTab::Overview,
@@ -132,6 +136,10 @@ pub fn ui_view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         }
     }
 
+    if let Some(status) = &s.import_status {
+        root = root.child(menus::info_toast(status, p));
+    }
+
     if let Some(err) = &s.status_error {
         root = root.child(menus::error_toast(err, p));
     }
@@ -151,5 +159,36 @@ pub fn format_delta(delta_secs: f64) -> String {
         format!("-{:.3}s", delta_secs.abs())
     } else {
         format!("+{:.3}s", delta_secs)
+    }
+}
+
+pub fn format_short_time(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    if clamped < 60.0 {
+        format!("{clamped:.2}s")
+    } else {
+        let mins = (clamped / 60.0).floor() as u64;
+        let rem = clamped - (mins as f64) * 60.0;
+        format!("{mins}:{rem:05.2}")
+    }
+}
+
+pub fn medal_color(medal: crate::progression::Medal) -> Color {
+    match medal {
+        crate::progression::Medal::Bronze => Color::srgb_u8(205, 133, 63),
+        crate::progression::Medal::Silver => Color::srgb_u8(198, 210, 224),
+        crate::progression::Medal::Gold => Color::srgb_u8(248, 200, 68),
+        crate::progression::Medal::Platinum => Color::srgb_u8(94, 234, 255),
+    }
+}
+
+pub fn tier_color(tier: u8) -> Color {
+    match crate::progression::clamp_tier(tier) {
+        1 => Color::srgb_u8(88, 214, 141),
+        2 => Color::srgb_u8(93, 198, 245),
+        3 => Color::srgb_u8(248, 200, 68),
+        4 => Color::srgb_u8(245, 134, 66),
+        5 => Color::srgb_u8(239, 88, 108),
+        _ => Color::srgb_u8(196, 118, 255),
     }
 }

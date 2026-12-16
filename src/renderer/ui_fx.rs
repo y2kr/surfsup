@@ -67,9 +67,14 @@ fn build_fx_layer(
                 },
                 _ => LiquidMetalParams::chrome(),
             };
-            if d[2] > 0.0 {
-                p.flow *= d[2];
-            }
+            p.flow = if d[2] >= 0.0 {
+                d[2]
+            } else {
+                palette.fx.metal_flow
+            };
+            p.iridescence = palette.fx.metal_iridescence;
+            p.dome = palette.fx.metal_dome;
+            p.contrast = palette.fx.metal_contrast;
             if d[3] > 0.5 {
                 p = p.anchor(FillAnchor::Element);
             }
@@ -151,14 +156,20 @@ fn build_fx_layer(
                 2 => GlowStyle::Aura,
                 _ => GlowStyle::Soft,
             };
-            let main_col = fx_color(d[1]);
+            let main_col = if d[1] < 0.0 {
+                linear(palette.accent)
+            } else if d[1] > 99.0 {
+                linear(palette.accent_secondary)
+            } else {
+                fx_color(d[1])
+            };
             Fx::glow(GlowParams {
                 style,
                 color: main_col,
                 core: rgb(0xf8f5ff),
-                third: rgb(0x22d3ee),
-                intensity: if d[2] > 0.0 { d[2] } else { 1.0 },
-                radius: if d[3] > 0.0 { d[3] } else { 14.0 },
+                third: linear(palette.accent_secondary),
+                intensity: if d[2] >= 0.0 { d[2] } else { palette.fx.glow_intensity },
+                radius: if d[3] > 0.0 { d[3] } else { palette.fx.glow_radius },
                 aura_speed: 0.28,
                 ..Default::default()
             })
@@ -172,10 +183,15 @@ fn build_fx_layer(
                     ..ElectricParams::default()
                 }
             };
+            let bolt_col = if d[3] < 0.0 {
+                linear(palette.accent_secondary)
+            } else {
+                fx_color(d[3])
+            };
             Fx::electric(ElectricParams {
-                intensity: if d[0] > 0.0 { d[0] } else { 0.9 },
-                amplitude: if d[1] > 0.0 { d[1] } else { base.amplitude },
-                color: fx_color(d[3]),
+                intensity: if d[0] >= 0.0 { d[0] } else { palette.fx.glow_intensity },
+                amplitude: if d[1] > 0.0 { d[1] } else { palette.fx.electric_amplitude },
+                color: bolt_col,
                 ..base
             })
         }
@@ -568,7 +584,9 @@ impl UiFxCompositor {
         }
         let lt = self.light.as_mut().unwrap();
         let scale = ui_rt.env().scale.max(0.5);
-        let bg = ui_rt.state.config.palette().bg;
+        let palette = ui_rt.state.config.palette();
+        let bg = palette.bg;
+        let elev = palette.fx.card_elevation;
 
         let mut base_insts: Vec<Instance> = Vec::new();
         let mut text_insts: Vec<Instance> = Vec::new();
@@ -608,7 +626,7 @@ impl UiFxCompositor {
                     base_insts.push(ins);
                     if ins.params[1] == KIND_RECT {
                         let m = paint.marks.get(i).copied().unwrap_or(0);
-                        if let Some(p) = lit_prim(&ins, m, scale) {
+                        if let Some(p) = lit_prim(&ins, m, scale, elev) {
                             prims.push(p);
                         }
                     }
@@ -671,22 +689,24 @@ impl UiFxCompositor {
             rune_ui.draw_range(&mut pass, HDR_FORMAT, ranges[1].clone());
         }
 
-        // Place the primary warm lamp at the live mouse cursor (or a dramatic hero position if idle/headless)
+        // Place the primary warm lamp at the live mouse cursor (or gently orbit when cursor lamp is off/idle)
         let (w_f, h_f) = (size.0 as f32, size.1 as f32);
         let (lamp_x, lamp_y) = match cursor_logical {
-            Some((lx, ly)) if lx > 2.0 || ly > 2.0 => (lx * scale, ly * scale),
+            Some((lx, ly)) if palette.fx.cursor_lamp && (lx > 2.0 || ly > 2.0) => {
+                (lx * scale, ly * scale)
+            }
             _ => (
                 w_f * (0.58 + 0.06 * (time * 0.6).cos()),
                 h_f * (0.39 + 0.05 * (time * 0.45).sin()),
             ),
         };
 
-        let cursor_lamp = Light::point(lamp_x, lamp_y, 64.0 * scale)
+        let cursor_lamp = Light::point(lamp_x, lamp_y, palette.fx.lamp_height * scale)
             .color([1.0, 0.70, 0.36])
-            .intensity(1.65)
-            .radius(12.0 * scale)
+            .intensity(palette.fx.lamp_intensity)
+            .radius(palette.fx.lamp_radius * scale)
             .range(860.0 * scale)
-            .bulb(0.60)
+            .bulb(if palette.fx.lamp_intensity > 0.05 { 0.60 } else { 0.0 })
             .specular(1.85);
 
         let cool_fill = Light::point(w_f * 0.14, h_f * 0.16, 260.0 * scale)
@@ -696,8 +716,9 @@ impl UiFxCompositor {
             .range(2000.0 * scale)
             .specular(0.85);
 
+        let amb = palette.fx.light_ambient;
         let settings = Settings {
-            ambient: [0.16, 0.17, 0.20],
+            ambient: [amb * 0.94, amb, amb * 1.15],
             exposure: 1.0,
             text: TextPolicy {
                 floor: 0.82,
@@ -705,7 +726,7 @@ impl UiFxCompositor {
                 lit: 0.40,
                 specular: 0.08,
             },
-            gi: Some(Gi {
+            gi: palette.fx.gi_enabled.then_some(Gi {
                 strength: 0.85,
                 air: 0.09,
                 bounce: 0.20,
@@ -715,7 +736,7 @@ impl UiFxCompositor {
             background_gloss: 0.34,
             background_roughness: 0.56,
             contact_ao: 0.62,
-            rim: 1.35,
+            rim: palette.fx.light_rim,
             albedo_floor: 0.026,
             time,
             ..Default::default()
@@ -741,30 +762,36 @@ impl UiFxCompositor {
     }
 }
 
-fn lit_prim(ins: &Instance, mark: u32, s: f32) -> Option<Prim> {
+fn lit_prim(ins: &Instance, mark: u32, s: f32, elev: f32) -> Option<Prim> {
     if ins.fill[3] < 0.04 {
         return None;
     }
     let a = ins.fill[3].max(1e-4);
     let albedo = [ins.fill[0] / a, ins.fill[1] / a, ins.fill[2] / a];
     let p = Prim::from_rune(ins.rect, ins.radii).albedo(albedo);
+    let bevel_w = (elev * 0.8).clamp(3.0, 12.0) * s;
+    let bevel_h = (elev * 0.26).clamp(1.0, 4.0) * s;
     match mark {
-        lit::CARD => Some(p.raised(7.5 * s).bevel(6.0 * s, 2.0 * s).gloss(0.55, 0.40)),
-        lit::PANEL => Some(p.raised(10.0 * s).bevel(7.0 * s, 2.2 * s).gloss(0.50, 0.44)),
+        lit::CARD => Some(p.raised(elev * s).bevel(bevel_w, bevel_h).gloss(0.55, 0.40)),
+        lit::PANEL => Some(
+            p.raised((elev * 1.3).min(22.0) * s)
+                .bevel(bevel_w, bevel_h)
+                .gloss(0.50, 0.44),
+        ),
         lit::CONTROL => Some(
-            p.on(7.5 * s)
+            p.on(elev * s)
                 .raised(3.0 * s)
                 .bevel(4.0 * s, 1.2 * s)
                 .gloss(0.65, 0.34),
         ),
         lit::EMISSIVE => Some(
-            p.on(7.5 * s)
+            p.on(elev * s)
                 .raised(4.0 * s)
                 .bevel(4.0 * s, 1.3 * s)
                 .gloss(0.55, 0.35)
                 .emissive([albedo[0] * 0.55, albedo[1] * 0.55, albedo[2] * 0.55]),
         ),
-        lit::HEADER => Some(p.raised(4.0 * s).bevel(4.0 * s, 1.2 * s).gloss(0.42, 0.48)),
+        lit::HEADER => Some(p.raised((elev * 0.55).max(2.0) * s).bevel(4.0 * s, 1.2 * s).gloss(0.42, 0.48)),
         _ => None,
     }
 }

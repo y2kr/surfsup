@@ -2517,7 +2517,9 @@ name = "surfsup"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "crc32fast",
  "env_logger",
+ "flate2",
  "glam",
  "log",
  "pollster",

@@ -1,4 +1,4 @@
-use crate::level::{Aabb, Plane, SolidBrush, TriggerZone};
+use crate::level::{Aabb, CollisionTri, Plane, SolidBrush, TriggerZone};
 use crate::physics::bvh::BrushBvh;
 use crate::physics::constants::DIST_EPSILON;
 use crate::physics::TraceResult;
@@ -8,18 +8,35 @@ use glam::Vec3;
 pub struct WorldCollision<'a> {
     pub brushes: &'a [SolidBrush],
     pub bvh: Option<&'a BrushBvh>,
+    pub disp_tris: &'a [CollisionTri],
+    pub dynamic_brushes: &'a [SolidBrush],
     pub surf_triggers: Option<&'a [TriggerZone]>,
 }
 
 impl<'a> WorldCollision<'a> {
     #[inline]
     pub fn new(brushes: &'a [SolidBrush], bvh: Option<&'a BrushBvh>) -> Self {
-        Self { brushes, bvh, surf_triggers: None }
+        Self {
+            brushes,
+            bvh,
+            disp_tris: &[],
+            dynamic_brushes: &[],
+            surf_triggers: None,
+        }
     }
 
     #[inline]
     pub fn trace(self, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3) -> TraceResult {
-        trace_box_with_bvh(start, end, mins, maxs, self.brushes, self.bvh)
+        trace_world(
+            start,
+            end,
+            mins,
+            maxs,
+            self.brushes,
+            self.bvh,
+            self.disp_tris,
+            self.dynamic_brushes,
+        )
     }
 }
 
@@ -40,6 +57,20 @@ pub fn trace_box_with_bvh(
     maxs: Vec3,
     brushes: &[SolidBrush],
     bvh: Option<&BrushBvh>,
+) -> TraceResult {
+    trace_world(start, end, mins, maxs, brushes, bvh, &[], &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn trace_world(
+    start: Vec3,
+    end: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    brushes: &[SolidBrush],
+    bvh: Option<&BrushBvh>,
+    disp_tris: &[CollisionTri],
+    dynamic_brushes: &[SolidBrush],
 ) -> TraceResult {
     let mut best = TraceResult::clear(end);
 
@@ -62,6 +93,18 @@ pub fn trace_box_with_bvh(
         }
     }
 
+    for brush in dynamic_brushes {
+        if !brush.planes.is_empty() && brush.bounds.intersects(&sweep_aabb) {
+            trace_against_brush(start, end, mins, maxs, brush, &mut best, DIST_EPSILON);
+        }
+    }
+
+    for tri in disp_tris {
+        if tri.bounds.intersects(&sweep_aabb) {
+            trace_against_triangle(start, end, mins, maxs, tri, &mut best, DIST_EPSILON);
+        }
+    }
+
     if best.all_solid {
         best.fraction = 0.0;
     }
@@ -73,6 +116,119 @@ pub fn trace_box_with_bvh(
     };
 
     best
+}
+
+/// Sweeps an AABB against a single displacement triangle using Source-style slab clipping
+/// (extruded thin convex prism with face normal, back cap, 3 edge bevels, and axial bounds).
+fn trace_against_triangle(
+    start: Vec3,
+    end: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    tri: &CollisionTri,
+    best: &mut TraceResult,
+    epsilon: f32,
+) {
+    let n = tri.normal;
+    let d_face = n.dot(tri.v0);
+    let thickness = 4.0_f32;
+    let mut planes = [Plane::new(Vec3::Z, 0.0); 11];
+    let mut count = 0usize;
+
+    let mut push = |normal: Vec3, dist: f32| {
+        if count < planes.len() && normal.length_squared() > 1e-6 {
+            let mut p = Plane::new(normal.normalize(), dist);
+            p.surface_friction = tri.surface_friction;
+            planes[count] = p;
+            count += 1;
+        }
+    };
+
+    // Front face & thin back slab (prevents high-speed tunneling through displacement surfaces)
+    push(n, d_face);
+    push(-n, -(d_face - thickness));
+
+    // Three outward edge planes perpendicular to the face normal
+    let edges = [(tri.v0, tri.v1), (tri.v1, tri.v2), (tri.v2, tri.v0)];
+    for (a, b) in edges {
+        let edge_n = (b - a).cross(n);
+        if edge_n.length_squared() > 1e-6 {
+            let en = edge_n.normalize();
+            push(en, en.dot(a));
+        }
+    }
+
+    // Axial bevel planes so AABB corners never catch on sharp triangle silhouettes
+    let bmin = tri.bounds.min - n.abs() * thickness;
+    let bmax = tri.bounds.max + n.abs() * thickness;
+    push(Vec3::X, bmax.x);
+    push(-Vec3::X, -bmin.x);
+    push(Vec3::Y, bmax.y);
+    push(-Vec3::Y, -bmin.y);
+    push(Vec3::Z, bmax.z);
+    push(-Vec3::Z, -bmin.z);
+
+    let mut enter_frac: f32 = -1.0;
+    let mut leave_frac: f32 = 1.0;
+    let mut clip_plane: Option<Plane> = None;
+    let mut starts_out = false;
+    let mut get_out = false;
+
+    for &plane in &planes[..count] {
+        let ofs = Vec3::new(
+            if plane.normal.x < 0.0 { maxs.x } else { mins.x },
+            if plane.normal.y < 0.0 { maxs.y } else { mins.y },
+            if plane.normal.z < 0.0 { maxs.z } else { mins.z },
+        );
+        let dist = plane.dist - ofs.dot(plane.normal);
+        let d1 = plane.normal.dot(start) - dist;
+        let d2 = plane.normal.dot(end) - dist;
+
+        if d1 > 0.0 {
+            starts_out = true;
+        }
+        if d2 > 0.0 {
+            get_out = true;
+        }
+        if d1 > 0.0 && (d2 >= epsilon || d2 >= d1) {
+            return;
+        }
+        if d1 <= 0.0 && d2 <= 0.0 {
+            continue;
+        }
+        if d1 > d2 {
+            let f = (d1 - epsilon) / (d1 - d2);
+            if f > enter_frac {
+                enter_frac = f;
+                clip_plane = Some(plane);
+            }
+        } else {
+            let f = (d1 + epsilon) / (d1 - d2);
+            if f < leave_frac {
+                leave_frac = f;
+            }
+        }
+    }
+
+    if !starts_out {
+        // Ignore thin-backface start_solid inside displacement underside unless trapped
+        if !get_out {
+            best.start_solid = true;
+        }
+        return;
+    }
+
+    if enter_frac < leave_frac && enter_frac > -1.0 {
+        let clamped_enter = enter_frac.max(0.0);
+        if clamped_enter < best.fraction {
+            if let Some(plane) = clip_plane {
+                best.fraction = clamped_enter;
+                best.plane_normal = plane.normal;
+                best.plane_dist = plane.dist;
+                best.surface_friction = plane.surface_friction;
+            }
+        }
+    }
 }
 
 fn trace_against_brush(

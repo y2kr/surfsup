@@ -3,9 +3,10 @@ use crate::game::tutorial::{Cue, Guide};
 use crate::game::{HudSnapshot, KeyVisualState, RunPhase};
 use crate::level::Lesson;
 use crate::physics::constants::SV_MAXVELOCITY;
+use crate::progression::{tier_short_label, Medal};
 use crate::ui::fx_tags::fx;
 use crate::ui::theme::ThemePalette;
-use crate::ui::{format_delta, format_surf_time};
+use crate::ui::{format_delta, format_short_time, format_surf_time, medal_color, tier_color};
 use rune::tok::{radius, TextStyle};
 use rune::{effect, Color, El, col, el, row, text};
 
@@ -195,7 +196,16 @@ pub fn hud_view(
     }
 
     // Top row: Surf Guide (left) | Timer & Zone Badge (center) | FPS (right)
-    let mut top_left = col().key("hud-top-left").w(285.0);
+    // Keep the timer centred without reserving two guide-width columns in a narrow preview.
+    let side = |key: &'static str| {
+        let column = col().key(key);
+        if snap.tutorial.is_some() || cfg.show_surf_guide {
+            column.w(285.0)
+        } else {
+            column.w(0.0).min_w(0.0).grow(1.0)
+        }
+    };
+    let mut top_left = side("hud-top-left");
     if let Some(guide) = snap.tutorial {
         if snap.phase != RunPhase::Finished {
             let (briefing, prompt) = lesson_hud(guide, kb, p, hair);
@@ -208,8 +218,25 @@ pub fn hud_view(
         let fwd_k = kb.display(BindAction::MoveForward);
         let jump_k = kb.display(BindAction::Jump);
         let restart_k = kb.display(BindAction::Restart);
+        let save_cp_k = kb.display(BindAction::SaveCheckpoint);
+        let load_cp_k = kb.display(BindAction::LoadCheckpoint);
         let courses_k = kb.display(BindAction::CourseSelect);
         let pause_k = kb.display(BindAction::Pause);
+        let cp_line = if snap.has_checkpoint {
+            format!("[{save_cp_k}] save cp • [{load_cp_k}] load cp (saved)")
+        } else {
+            format!("[{save_cp_k}] save cp • [{load_cp_k}] load cp")
+        };
+        let shortcuts = if snap.stage_label.is_some() {
+            let retry = if kb.get(BindAction::Restart).is_some_and(|b| b.is_scroll()) {
+                format!("[{restart_k}] retry stage")
+            } else {
+                format!("Tap [{restart_k}] for stage • Hold for map")
+            };
+            format!("{retry}\n{cp_line}\n[{jump_k}] bhop • [{courses_k}] courses • [F6] zones • [{pause_k}] menu")
+        } else {
+            format!("[{jump_k}] bhop • [{restart_k}] restart • [{courses_k}] courses • [F6] zones\n{cp_line}")
+        };
         top_left = top_left.child(
             style_hud_card(
                 col().key("surf-guide").padding(12.0).gap(4.0),
@@ -228,28 +255,26 @@ pub fn hud_view(
                         .font(FONT_HUD_META)
                         .color(hud_muted()),
                 )
-                .child(
-                    text(format!(
-                        "[{jump_k}] bhop • [{restart_k}] restart • [{courses_k}] courses • [{pause_k}] menu"
-                    ))
-                    .font(FONT_HUD_TAG)
-                    .color(hud_muted()),
-                ),
+                .child(text(shortcuts).font(FONT_HUD_TAG).color(hud_muted())),
         );
     }
 
     let mut top_center = col().key("hud-top-center").items_center().gap(6.0);
     if cfg.show_timer {
-        let (phase_label, phase_color) = match snap.phase {
-            RunPhase::InStartZone => ("START ZONE", p.accent_secondary),
-            RunPhase::Running => {
-                if snap.on_ramp {
-                    ("SURFING", p.positive)
-                } else {
-                    ("RUNNING", p.accent)
+        let (phase_label, phase_color) = if snap.used_checkpoint {
+            ("PRACTICE", p.accent_secondary)
+        } else {
+            match snap.phase {
+                RunPhase::InStartZone => ("START ZONE", p.accent_secondary),
+                RunPhase::Running => {
+                    if snap.on_ramp {
+                        ("SURFING", p.positive)
+                    } else {
+                        ("RUNNING", p.accent)
+                    }
                 }
+                RunPhase::Finished => ("FINISHED", p.positive),
             }
-            RunPhase::Finished => ("FINISHED", p.positive),
         };
 
         let mut timer_card = style_hud_card(
@@ -265,43 +290,131 @@ pub fn hud_view(
         );
 
         if cfg.show_zone_badge {
+            let mut course = snap.level_name.to_ascii_uppercase();
+            if let Some(bonus) = &snap.active_bonus_label {
+                course.push_str(" / ");
+                course.push_str(&bonus.to_ascii_uppercase());
+            } else if let Some(stage) = &snap.stage_label {
+                course.push_str(" / ");
+                course.push_str(&stage.to_ascii_uppercase());
+            }
             timer_card = timer_card.child(
                 row()
                     .key("zone-row")
                     .center_y()
                     .gap(8.0)
-                    .child(text(snap.level_name.to_ascii_uppercase()).font(FONT_HUD_TAG).color(hud_muted()))
+                    .child(text(course).font(FONT_HUD_TAG).color(hud_muted()))
                     .child(text("•").font(FONT_HUD_TAG).color(hud_muted()))
                     .child(text(phase_label).font(FONT_HUD_TAG).color(phase_color)),
             );
         }
 
-        timer_card = timer_card.child(
-            text(format_surf_time(snap.elapsed_secs))
-                .font(FONT_TIMER)
-                .color(hud_text()),
-        );
+        if snap.used_checkpoint {
+            timer_card = timer_card
+                .child(text("--:--.---").font(FONT_TIMER).color(hud_muted()))
+                .child(
+                    text("CHECKPOINT USED • TIMER DISABLED")
+                        .font(FONT_HUD_TAG)
+                        .color(hud_muted()),
+                );
+        } else {
+            timer_card = timer_card.child(
+                text(format_surf_time(snap.elapsed_secs))
+                    .font(FONT_TIMER)
+                    .color(hud_text()),
+            );
 
-        if cfg.show_pb_delta {
-            if let Some(pb) = snap.personal_best {
-                let delta = snap.elapsed_secs - pb;
-                let (d_str, d_col) = if snap.phase == RunPhase::InStartZone {
-                    (format!("PB {}", format_surf_time(pb)), hud_muted())
-                } else if delta <= 0.0 {
-                    (format!("PB {} ({})", format_surf_time(pb), format_delta(delta)), p.positive)
-                } else {
-                    (format!("PB {} ({})", format_surf_time(pb), format_delta(delta)), p.negative)
-                };
-                timer_card = timer_card.child(text(d_str).font(FONT_HUD_TAG).color(d_col));
+            if cfg.show_pb_delta {
+                if let Some(pb) = snap.personal_best {
+                    let delta = snap.elapsed_secs - pb;
+                    let (d_str, d_col) = if snap.phase == RunPhase::InStartZone {
+                        (format!("PB {}", format_surf_time(pb)), hud_muted())
+                    } else if delta <= 0.0 {
+                        (format!("PB {} ({})", format_surf_time(pb), format_delta(delta)), p.positive)
+                    } else {
+                        (format!("PB {} ({})", format_surf_time(pb), format_delta(delta)), p.negative)
+                    };
+                    timer_card = timer_card.child(text(d_str).font(FONT_HUD_TAG).color(d_col));
+                }
             }
         }
 
         top_center = top_center.child(timer_card);
     }
 
-    let top_right = col()
-        .key("hud-top-right")
-        .w(285.0)
+    if let Some(split) = &snap.split_popup {
+        let (split_str, split_col) = match split.delta_secs {
+            Some(d) => (
+                format!(
+                    "{}  {}  ({})",
+                    split.stage_label.to_ascii_uppercase(),
+                    format_surf_time(split.split_time_secs),
+                    format_delta(d)
+                ),
+                if d <= 0.0 { p.positive } else { p.negative },
+            ),
+            None => (
+                format!(
+                    "{}  {}",
+                    split.stage_label.to_ascii_uppercase(),
+                    format_surf_time(split.split_time_secs)
+                ),
+                p.accent,
+            ),
+        };
+        top_center = top_center.child(
+            style_hud_card(el().key("split-popup").px(14.0).py(6.0), radius::MD, p, hair)
+                .child(text(split_str).font(FONT_HUD_TAG).color(split_col)),
+        );
+    }
+
+    if let Some(ze) = &snap.zone_editor_hud {
+        let save_tag = if ze.dirty { "UNSAVED CHANGES" } else { "SAVED" };
+        let summary = format!(
+            "TOOL: {}  •  {:?}  •  Start:{}  Finish:{}  Stages:{}  Bonus:{}  •  {}",
+            ze.tool_label,
+            ze.course_type,
+            ze.start_count,
+            ze.finish_count,
+            ze.stage_count,
+            ze.bonus_count,
+            save_tag
+        );
+        top_center = top_center.child(
+            style_hud_card(
+                col().key("zone-editor-card").items_center().px(16.0).py(10.0).gap(4.0),
+                radius::MD,
+                p,
+                hair,
+            )
+            .child(text("3D NOCLIP ZONE EDITOR [F6 TO EXIT]").font(FONT_HUD_TAG).color(p.accent))
+            .child(text(summary).font(FONT_HUD_TAG).color(hud_text()))
+            .child(text(ze.status_msg.clone()).font(FONT_HUD_META).color(p.positive))
+            .child(
+                text("[LMB] Place Corner • [RMB] Cancel/Delete • [TAB/1-5] Tool • [ARROWS] Resize • [G] Set Spawn • [T] Staged/Linear • [ENTER] Save .srff")
+                    .font(FONT_HUD_TAG)
+                    .color(hud_muted()),
+            ),
+        );
+    }
+
+    if let Some(progress) = snap.restart_hold {
+        top_center = top_center.child(
+            style_hud_card(
+                col().key("restart-hold").items_center().px(14.0).py(8.0).gap(6.0),
+                radius::MD,
+                p,
+                hair,
+            )
+            .child(text("RELEASE FOR STAGE  •  HOLD FOR MAP").font(FONT_HUD_TAG).color(hud_text()))
+            .child(
+                el().key("restart-track").w_full().h(3.0).fill(Color::WHITE.alpha(0.15))
+                    .child(el().key("restart-fill").w_frac(progress).h_full().fill(p.accent)),
+            ),
+        );
+    }
+
+    let top_right = side("hud-top-right")
         .items_end()
         .child(
             style_hud_card(
@@ -423,6 +536,21 @@ pub fn hud_view(
 
     // Finish banner overlay when run completes
     if let Some(summary) = &snap.finish_summary {
+        let earned_medal = summary.xp_award.as_ref().and_then(|a| a.medal);
+        let plat_just_unlocked = summary
+            .xp_award
+            .as_ref()
+            .is_some_and(|a| a.platinum_just_unlocked);
+        let border_col = if plat_just_unlocked {
+            medal_color(Medal::Platinum)
+        } else if let Some(m) = earned_medal {
+            medal_color(m)
+        } else if summary.is_new_pb {
+            p.accent
+        } else {
+            p.positive
+        };
+
         let mut card = style_hud_card(
             col()
                 .key("finish-banner")
@@ -434,13 +562,21 @@ pub fn hud_view(
             p,
             hair,
         )
-        .border(p.stroke(hair), if summary.is_new_pb { p.accent } else { p.positive });
+        .border(p.stroke(hair), border_col);
 
         card = card
             .child(
-                text(if snap.tutorial.is_some() { "ALL 4 LESSONS COMPLETE" } else if summary.is_new_pb { "NEW PERSONAL BEST" } else { "COURSE COMPLETE" })
-                    .font(FONT_HUD_TAG)
-                    .color(if summary.is_new_pb { p.accent } else { p.positive }),
+                text(if snap.tutorial.is_some() {
+                    "ALL 4 LESSONS COMPLETE"
+                } else if plat_just_unlocked {
+                    "HIDDEN PLATINUM MEDAL UNLOCKED"
+                } else if summary.is_new_pb {
+                    "NEW PERSONAL BEST"
+                } else {
+                    "COURSE COMPLETE"
+                })
+                .font(FONT_HUD_TAG)
+                .color(border_col),
             )
             .child(
                 text(format_surf_time(summary.time_secs))
@@ -454,6 +590,134 @@ pub fn hud_view(
                     .font(FONT_HUD_META)
                     .color(if d <= 0.0 { p.positive } else { p.negative }),
             );
+        }
+
+        if let Some(award) = &summary.xp_award {
+            let mut badge_row = row().key("finish-medal-xp-row").center_y().gap(8.0).mt(2.0);
+            badge_row = badge_row.child(
+                el().key("finish-tier-pill")
+                    .px(7.0)
+                    .py(3.0)
+                    .radius(radius::SM)
+                    .fill(tier_color(award.tier).alpha(0.18))
+                    .border(p.stroke(hair), tier_color(award.tier).alpha(0.75))
+                    .child(
+                        text(tier_short_label(award.tier))
+                            .font(FONT_HUD_TAG)
+                            .color(tier_color(award.tier)),
+                    ),
+            );
+            if let Some(m) = award.medal {
+                let mc = medal_color(m);
+                let label = if m == Medal::Platinum {
+                    "PLATINUM MEDAL".to_string()
+                } else {
+                    format!("{} MEDAL ({:.2}x)", m.label(), m.xp_multiplier())
+                };
+                badge_row = badge_row.child(
+                    el().key("finish-medal-pill")
+                        .px(9.0)
+                        .py(3.0)
+                        .radius(radius::SM)
+                        .fill(mc.alpha(0.20))
+                        .border(p.stroke(hair), mc.alpha(0.85))
+                        .child(text(label).font(FONT_HUD_TAG).color(mc)),
+                );
+            } else if !award.is_bonus_track {
+                badge_row = badge_row.child(
+                    el().key("finish-clear-pill")
+                        .px(9.0)
+                        .py(3.0)
+                        .radius(radius::SM)
+                        .fill(Color::WHITE.alpha(0.08))
+                        .border(p.stroke(hair), hud_border(p))
+                        .child(text("CLEAR (0.50x)").font(FONT_HUD_TAG).color(hud_muted())),
+                );
+            }
+            card = card.child(badge_row);
+
+            // XP gained breakdown
+            let mut xp_parts = vec![format!("RUN +{}", award.run_xp)];
+            if award.medal_bounty_xp > 0 {
+                let names: Vec<&str> = award
+                    .newly_unlocked_medals
+                    .iter()
+                    .map(|m| m.short_label())
+                    .collect();
+                xp_parts.push(format!("NEW {} +{}", names.join("/"), award.medal_bounty_xp));
+            }
+            if award.pb_bonus_xp > 0 {
+                xp_parts.push(format!("PB +{}", award.pb_bonus_xp));
+            }
+
+            card = card.child(
+                text(format!("+{} XP   ({})", award.total_xp_gained, xp_parts.join(" • ")))
+                    .font(FONT_HUD_META)
+                    .color(p.positive),
+            );
+
+            if award.leveled_up() {
+                card = card.child(
+                    text(format!(
+                        "LEVEL UP!   LVL {}  ->  LVL {}",
+                        award.level_before, award.level_after
+                    ))
+                    .font(FONT_HUD_TAG)
+                    .color(medal_color(Medal::Gold)),
+                );
+            }
+
+            // Compact level XP progress bar
+            let prog = award.progress_after;
+            let prog_label = if prog.is_max_level {
+                format!("LVL {} MAX  •  {} TOTAL XP", prog.level, prog.total_xp)
+            } else {
+                format!(
+                    "LVL {}  •  {} / {} XP",
+                    prog.level, prog.xp_into_level, prog.xp_for_next_level
+                )
+            };
+            card = card.child(
+                col()
+                    .key("finish-lvl-progress")
+                    .w(240.0)
+                    .items_center()
+                    .gap(4.0)
+                    .child(
+                        el().key("finish-lvl-track")
+                            .w_full()
+                            .h(5.0)
+                            .radius(2.5)
+                            .fill(Color::WHITE.alpha(0.14))
+                            .clip_rounded(2.5)
+                            .child(
+                                el().key("finish-lvl-fill")
+                                    .w_frac(prog.progress_frac)
+                                    .h_full()
+                                    .fill(if award.leveled_up() {
+                                        medal_color(Medal::Gold)
+                                    } else {
+                                        p.accent
+                                    }),
+                            ),
+                    )
+                    .child(text(prog_label).font(FONT_HUD_TAG).color(hud_muted())),
+            );
+
+            // Next visible medal target (never leaks hidden Platinum time)
+            if let Some(mt) = award.medal_times {
+                if let Some((next_m, next_t)) = mt.next_visible_target(award.medal) {
+                    card = card.child(
+                        text(format!(
+                            "NEXT MEDAL: {}  ({})",
+                            next_m.label(),
+                            format_short_time(next_t)
+                        ))
+                        .font(FONT_HUD_TAG)
+                        .color(medal_color(next_m)),
+                    );
+                }
+            }
         }
 
         let mut summary_meta = Vec::new();

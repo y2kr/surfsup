@@ -33,6 +33,8 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
     let mut name = prettify_level_id(&id);
     let mut author = String::from("Unknown");
     let mut description = String::new();
+    let mut explicit_tier: Option<u8> = None;
+    let mut explicit_platinum: Option<f64> = None;
     let mut spawn: Option<SpawnPoint> = None;
     let mut solid_brushes = Vec::new();
     let mut triggers = Vec::new();
@@ -61,6 +63,15 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
                 }
                 if let Some(d) = entity.property("description") {
                     description = d.to_string();
+                }
+                if let Some(t) = entity.property("tier").and_then(|v| v.trim().parse::<u8>().ok()) {
+                    explicit_tier = Some(t);
+                }
+                if let Some(p) = entity
+                    .property("platinum_time")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                {
+                    explicit_platinum = Some(p);
                 }
                 compile_geometry(entity, Some(&mut solid_brushes), &mut vertices, &mut indices)?;
             }
@@ -126,6 +137,8 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
                         targetname: None,
                         start_disabled: false,
                         filtername: None,
+                        entity_id: None,
+                        use_landmark_angles: false,
                     },
                 )?;
                 triggers.push(zone);
@@ -141,6 +154,29 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
         )
     })?;
 
+    let mut zones = crate::level::zones::CourseZones {
+        spawn_origin: spawn.origin.to_array(),
+        spawn_yaw: spawn.yaw,
+        ..Default::default()
+    };
+    for t in &triggers {
+        match t.kind {
+            ZoneKind::Start => zones.start_zones.push(crate::level::zones::ZoneBox::from_aabb(t.bounds)),
+            ZoneKind::Finish => zones.finish_zones.push(crate::level::zones::ZoneBox::from_aabb(t.bounds)),
+            _ => {}
+        }
+    }
+
+    let difficulty = crate::level::catalog::resolve_course_difficulty(
+        &id,
+        explicit_tier,
+        explicit_platinum,
+        Some(&zones),
+        &solid_brushes,
+        zones.map_type,
+        zones.stages.len() as u32,
+    );
+
     Ok(Level {
         id,
         name,
@@ -150,9 +186,19 @@ pub fn compile_level(path: &Path, parsed: &ParsedMap) -> Result<Level, String> {
         spawn,
         solid_brushes,
         brush_bvh: None,
+        disp_triangles: Vec::new(),
+        water_volumes: Vec::new(),
         triggers,
         teleport_dests,
         activator_filters: HashMap::new(),
+        zones,
+        dynamic_entities: Vec::new(),
+        io_outputs: Vec::new(),
+        audio_assets: HashMap::new(),
+        manifest: None,
+        tier: difficulty.tier,
+        medal_times: difficulty.medal_times,
+        medal_source: difficulty.medal_source,
         vertices,
         indices,
         zone_vertices,

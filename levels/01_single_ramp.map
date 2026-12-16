@@ -7,6 +7,8 @@
 "message" "01 - First Wave"
 "author" "surfsup"
 "description" "Drop onto the ramp, hold strafe into the slope, build speed, and launch onto the golden finish platform."
+"tier" "1"
+"platinum_time" "3.30"
 // brush 0 - Start Platform
 {
 ( -256 -192 448 ) ( -256 192 448 ) ( 128 192 448 ) start_green [ 1 0 0 0 ] [ 0 -1 0 0 ] 0 1 1

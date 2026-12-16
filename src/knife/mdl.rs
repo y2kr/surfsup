@@ -120,9 +120,33 @@ pub fn textures() -> Vec<u8> {
 }
 
 #[derive(Clone, Copy)]
-struct Transform {
+pub struct Transform {
     position: Vec3,
     rotation: Quat,
+}
+
+pub type LocalPose = [Transform; BONES];
+
+pub fn blend_local(from: &LocalPose, to: &LocalPose, alpha: f32) -> LocalPose {
+    let t = alpha.clamp(0.0, 1.0);
+    std::array::from_fn(|i| Transform {
+        position: from[i].position.lerp(to[i].position, t),
+        rotation: from[i].rotation.slerp(to[i].rotation, t),
+    })
+}
+
+pub fn compose_pose(local: &LocalPose) -> [Mat4; BONES] {
+    let mut matrices = [Mat4::IDENTITY; BONES];
+    for i in 0..BONES {
+        let local_mat = Mat4::from_rotation_translation(local[i].rotation, local[i].position);
+        let parent = int(int(144) + i * 112 + 32) as i32;
+        matrices[i] = if parent < 0 {
+            local_mat
+        } else {
+            matrices[parent as usize] * local_mat
+        };
+    }
+    matrices
 }
 
 pub struct Clip {
@@ -193,23 +217,24 @@ impl Clip {
         (self.frames.len() - 1) as f32
     }
 
+    pub fn sample(&self, frame: f32) -> LocalPose {
+        let clamped = frame.clamp(0.0, self.end());
+        let lo = clamped.floor() as usize;
+        let hi = clamped.ceil() as usize;
+        let frac = clamped.fract();
+        std::array::from_fn(|i| {
+            let a = self.frames[lo][i];
+            let b = self.frames[hi][i];
+            Transform {
+                position: a.position.lerp(b.position, frac),
+                rotation: a.rotation.slerp(b.rotation, frac),
+            }
+        })
+    }
+
+    #[cfg(test)]
     pub fn pose(&self, frame: f32) -> [Mat4; BONES] {
-        let mut matrices = [Mat4::IDENTITY; BONES];
-        for i in 0..BONES {
-            let a = self.frames[frame.floor() as usize][i];
-            let b = self.frames[frame.ceil() as usize][i];
-            let local = Mat4::from_rotation_translation(
-                a.rotation.slerp(b.rotation, frame.fract()),
-                a.position.lerp(b.position, frame.fract()),
-            );
-            let parent = int(int(144) + i * 112 + 32) as i32;
-            matrices[i] = if parent < 0 {
-                local
-            } else {
-                matrices[parent as usize] * local
-            };
-        }
-        matrices
+        compose_pose(&self.sample(frame))
     }
 }
 

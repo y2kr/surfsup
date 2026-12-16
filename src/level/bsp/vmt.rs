@@ -1,48 +1,97 @@
 use super::zip::{normalize_pak_path, PakZip};
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+/// Abstract read-only lookup for Source virtual filesystem paths (e.g. `materials/...`, `models/...`).
+pub trait AssetLookup {
+    fn get_bytes(&self, path: &str) -> Option<Cow<'_, [u8]>>;
+}
+
+impl<'a> AssetLookup for PakZip<'a> {
+    fn get_bytes(&self, path: &str) -> Option<Cow<'_, [u8]>> {
+        self.get(path)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ParsedVmt {
     pub shader: String,
     pub surface_prop: String,
+    pub surface_prop2: String,
     pub base_texture: Option<String>,
+    pub base_texture2: Option<String>,
+    pub bump_map: Option<String>,
+    pub bump_map2: Option<String>,
     pub detail_texture: Option<String>,
     pub detail_scale: f32,
     pub detail_blend_factor: f32,
     pub alpha: f32,
     pub translucent: bool,
+    pub alpha_test: bool,
+    pub alpha_test_ref: f32,
+    pub self_illum: bool,
+    pub additive: bool,
+    pub no_cull: bool,
     pub no_fog: bool,
+    pub color_tint: [f32; 3],
     pub scroll_rate_uv: [f32; 2],
+    pub is_water: bool,
+    pub water_fog_color: Option<[f32; 3]>,
 }
 
 impl Default for ParsedVmt {
     fn default() -> Self {
         Self {
-            shader: "unlitgeneric".to_string(),
+            shader: "lightmappedgeneric".to_string(),
             surface_prop: String::new(),
+            surface_prop2: String::new(),
             base_texture: None,
+            base_texture2: None,
+            bump_map: None,
+            bump_map2: None,
             detail_texture: None,
             detail_scale: 4.0,
             detail_blend_factor: 1.0,
             alpha: 1.0,
             translucent: false,
+            alpha_test: false,
+            alpha_test_ref: 0.5,
+            self_illum: false,
+            additive: false,
+            no_cull: false,
             no_fog: false,
+            color_tint: [1.0, 1.0, 1.0],
             scroll_rate_uv: [0.0, 0.0],
+            is_water: false,
+            water_fog_color: None,
         }
     }
 }
 
-/// Resolves and parses a VMT (including `patch` / `include` inheritance) from the BSP's PAKFILE.
-pub fn load_vmt(pak: &PakZip<'_>, material_name: &str) -> Option<ParsedVmt> {
-    load_vmt_recursive(pak, &format!("materials/{}.vmt", normalize_pak_path(material_name)), 0)
+/// Resolves and parses a VMT (including `patch` / `include` inheritance) from any `AssetLookup`.
+pub fn load_vmt<A: AssetLookup + ?Sized>(assets: &A, material_name: &str) -> Option<ParsedVmt> {
+    let clean = normalize_pak_path(material_name);
+    let path = if clean.starts_with("materials/") && clean.ends_with(".vmt") {
+        clean
+    } else if clean.starts_with("materials/") {
+        format!("{clean}.vmt")
+    } else {
+        format!("materials/{clean}.vmt")
+    };
+    load_vmt_recursive(assets, &path, 0)
 }
 
-fn load_vmt_recursive(pak: &PakZip<'_>, vmt_path: &str, depth: usize) -> Option<ParsedVmt> {
-    if depth > 6 {
+fn load_vmt_recursive<A: AssetLookup + ?Sized>(
+    assets: &A,
+    vmt_path: &str,
+    depth: usize,
+) -> Option<ParsedVmt> {
+    if depth > 8 {
         return None;
     }
-    let raw = pak.get(vmt_path)?;
-    let text = String::from_utf8_lossy(raw);
+    let norm = normalize_pak_path(vmt_path);
+    let raw = assets.get_bytes(&norm)?;
+    let text = String::from_utf8_lossy(&raw);
     let tokens = tokenize_kv(&text);
     if tokens.len() < 2 {
         return None;
@@ -54,7 +103,7 @@ fn load_vmt_recursive(pak: &PakZip<'_>, vmt_path: &str, depth: usize) -> Option<
 
     if shader == "patch" {
         let include = root.scalars.get("include")?;
-        let mut base = load_vmt_recursive(pak, include, depth + 1)?;
+        let mut base = load_vmt_recursive(assets, include, depth + 1)?;
         if let Some(replace) = root.children.get("replace") {
             apply_vmt_kv(&mut base, replace);
         }
@@ -64,11 +113,19 @@ fn load_vmt_recursive(pak: &PakZip<'_>, vmt_path: &str, depth: usize) -> Option<
         return Some(base);
     }
 
+    let is_water = shader == "water" || shader == "refract";
     let mut vmt = ParsedVmt {
         shader,
+        is_water,
         ..Default::default()
     };
     apply_vmt_kv(&mut vmt, &root);
+    if vmt.is_water {
+        vmt.translucent = true;
+        if vmt.alpha >= 0.999 {
+            vmt.alpha = 0.78;
+        }
+    }
     Some(vmt)
 }
 
@@ -76,13 +133,33 @@ fn apply_vmt_kv(vmt: &mut ParsedVmt, block: &KvBlock) {
     if let Some(prop) = block.scalars.get("$surfaceprop") {
         vmt.surface_prop = prop.to_ascii_lowercase();
     }
+    if let Some(prop2) = block.scalars.get("$surfaceprop2") {
+        vmt.surface_prop2 = prop2.to_ascii_lowercase();
+    }
     if let Some(bt) = block.scalars.get("$basetexture") {
         vmt.base_texture = Some(normalize_pak_path(bt));
+    }
+    if let Some(bt2) = block.scalars.get("$basetexture2") {
+        vmt.base_texture2 = Some(normalize_pak_path(bt2));
+    }
+    if let Some(bm) = block
+        .scalars
+        .get("$bumpmap")
+        .or_else(|| block.scalars.get("$normalmap"))
+    {
+        vmt.bump_map = Some(normalize_pak_path(bm));
+    }
+    if let Some(bm2) = block.scalars.get("$bumpmap2") {
+        vmt.bump_map2 = Some(normalize_pak_path(bm2));
     }
     if let Some(dt) = block.scalars.get("$detail") {
         vmt.detail_texture = Some(normalize_pak_path(dt));
     }
-    if let Some(ds) = block.scalars.get("$detailscale").and_then(|s| s.parse::<f32>().ok()) {
+    if let Some(ds) = block
+        .scalars
+        .get("$detailscale")
+        .and_then(|s| s.parse::<f32>().ok())
+    {
         vmt.detail_scale = ds;
     }
     if let Some(dbf) = block
@@ -92,21 +169,84 @@ fn apply_vmt_kv(vmt: &mut ParsedVmt, block: &KvBlock) {
     {
         vmt.detail_blend_factor = dbf;
     }
-    if let Some(a) = block.scalars.get("$alpha").and_then(|s| s.parse::<f32>().ok()) {
+    if let Some(a) = block
+        .scalars
+        .get("$alpha")
+        .and_then(|s| s.parse::<f32>().ok())
+    {
         vmt.alpha = a.clamp(0.0, 1.0);
         if vmt.alpha < 0.999 {
             vmt.translucent = true;
         }
     }
-    if let Some(tr) = block.scalars.get("$translucent") {
-        if tr.trim() == "1" {
-            vmt.translucent = true;
+    if block
+        .scalars
+        .get("$translucent")
+        .is_some_and(|v| v.trim() == "1")
+    {
+        vmt.translucent = true;
+    }
+    if block
+        .scalars
+        .get("$alphatest")
+        .is_some_and(|v| v.trim() == "1")
+    {
+        vmt.alpha_test = true;
+        // Alpha-tested surfaces (grates/fences) are opaque with discard, not alpha-blended
+        vmt.translucent = false;
+    }
+    if let Some(atr) = block
+        .scalars
+        .get("$alphatestreference")
+        .and_then(|s| s.parse::<f32>().ok())
+    {
+        vmt.alpha_test_ref = atr.clamp(0.01, 0.99);
+    }
+    if block
+        .scalars
+        .get("$selfillum")
+        .is_some_and(|v| v.trim() == "1")
+    {
+        vmt.self_illum = true;
+    }
+    if block
+        .scalars
+        .get("$additive")
+        .is_some_and(|v| v.trim() == "1")
+    {
+        vmt.additive = true;
+        vmt.translucent = true;
+    }
+    if block
+        .scalars
+        .get("$nocull")
+        .is_some_and(|v| v.trim() == "1")
+    {
+        vmt.no_cull = true;
+    }
+    if block
+        .scalars
+        .get("$nofog")
+        .is_some_and(|v| v.trim() == "1")
+    {
+        vmt.no_fog = true;
+    }
+    if let Some(col_str) = block
+        .scalars
+        .get("$color")
+        .or_else(|| block.scalars.get("$color2"))
+    {
+        if let Some(rgb) = parse_vmt_color(col_str) {
+            vmt.color_tint = rgb;
         }
     }
-    if let Some(nf) = block.scalars.get("$nofog") {
-        if nf.trim() == "1" {
-            vmt.no_fog = true;
+    if let Some(fog_str) = block.scalars.get("$fogcolor") {
+        if let Some(rgb) = parse_vmt_color(fog_str) {
+            vmt.water_fog_color = Some(rgb);
         }
+    }
+    if block.scalars.contains_key("$abovewater") || block.scalars.contains_key("$bottommaterial") {
+        vmt.is_water = true;
     }
 
     if let Some(proxies) = block.children.get("proxies") {
@@ -121,11 +261,35 @@ fn apply_vmt_kv(vmt: &mut ParsedVmt, block: &KvBlock) {
                 .get("texturescrollangle")
                 .and_then(|s| s.parse::<f32>().ok())
                 .unwrap_or(0.0);
-            // Source `CTextureScrollMaterialProxy`:
-            // sOffset = rate * cos(angle) * time; tOffset = rate * sin(angle) * time
             let rad = angle_deg.to_radians();
             vmt.scroll_rate_uv = [rate * rad.cos(), rate * rad.sin()];
         }
+    }
+}
+
+fn parse_vmt_color(s: &str) -> Option<[f32; 3]> {
+    let trimmed = s.trim();
+    let is_byte_brace = trimmed.starts_with('{') && trimmed.ends_with('}');
+    let inner = trimmed.trim_matches(|c| c == '[' || c == ']' || c == '{' || c == '}');
+    let vals: Vec<f32> = inner
+        .split_whitespace()
+        .filter_map(|t| t.parse::<f32>().ok())
+        .collect();
+    if vals.len() < 3 {
+        return None;
+    }
+    if is_byte_brace || vals[0] > 1.0 || vals[1] > 1.0 || vals[2] > 1.0 {
+        Some([
+            (vals[0] / 255.0).clamp(0.0, 2.0),
+            (vals[1] / 255.0).clamp(0.0, 2.0),
+            (vals[2] / 255.0).clamp(0.0, 2.0),
+        ])
+    } else {
+        Some([
+            vals[0].clamp(0.0, 2.0),
+            vals[1].clamp(0.0, 2.0),
+            vals[2].clamp(0.0, 2.0),
+        ])
     }
 }
 

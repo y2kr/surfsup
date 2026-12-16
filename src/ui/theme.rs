@@ -1,7 +1,104 @@
-use crate::config::{Backdrop, GameConfig, MenuTheme, ThemeTuning};
+use crate::config::{Backdrop, ButtonFx, CardFx, GameConfig, MenuTheme, MetalAlloy, ThemeTuning};
 use rune::tok::motion;
 use rune::{Color, Spring};
 use rune_kit::Hsv;
+
+#[derive(Debug, Clone, Copy)]
+pub struct FxTuning {
+    pub card_fx: CardFx,
+    pub button_fx: ButtonFx,
+    pub metal_alloy: MetalAlloy,
+    pub metal_flow: f32,
+    pub metal_tube_width: f32,
+    pub metal_iridescence: f32,
+    pub metal_dome: f32,
+    pub metal_contrast: f32,
+    pub glass_frost: f32,
+    pub glass_dispersion: f32,
+    pub glass_bevel: f32,
+    pub glass_veil: f32,
+    pub fluted_rib: f32,
+    pub plastic_roughness: f32,
+    pub plastic_dome: f32,
+    pub plastic_bevel: f32,
+    pub glow_intensity: f32,
+    pub glow_radius: f32,
+    pub electric_amplitude: f32,
+    pub raytraced_lighting: bool,
+    pub cursor_lamp: bool,
+    pub gi_enabled: bool,
+    pub lamp_intensity: f32,
+    pub lamp_height: f32,
+    pub lamp_radius: f32,
+    pub light_ambient: f32,
+    pub light_rim: f32,
+    pub card_elevation: f32,
+}
+
+impl FxTuning {
+    pub fn for_theme(theme: MenuTheme) -> Self {
+        let mut f = Self {
+            card_fx: CardFx::Solid,
+            button_fx: ButtonFx::Solid,
+            metal_alloy: MetalAlloy::Chrome,
+            metal_flow: 0.75,
+            metal_tube_width: 2.8,
+            metal_iridescence: 0.16,
+            metal_dome: 0.50,
+            metal_contrast: 1.15,
+            glass_frost: 0.52,
+            glass_dispersion: 0.16,
+            glass_bevel: 14.0,
+            glass_veil: 0.50,
+            fluted_rib: 12.0,
+            plastic_roughness: 0.72,
+            plastic_dome: 0.14,
+            plastic_bevel: 7.0,
+            glow_intensity: 0.80,
+            glow_radius: 14.0,
+            electric_amplitude: 3.0,
+            raytraced_lighting: false,
+            cursor_lamp: true,
+            gi_enabled: true,
+            lamp_intensity: 1.65,
+            lamp_height: 64.0,
+            lamp_radius: 12.0,
+            light_ambient: 0.17,
+            light_rim: 1.35,
+            card_elevation: 7.5,
+        };
+        match theme {
+            MenuTheme::LiquidMetal => {
+                f.card_fx = CardFx::MetalTube;
+                f.button_fx = ButtonFx::MetalTube;
+                f.metal_alloy = MetalAlloy::Prism;
+                f.metal_iridescence = 0.28;
+            }
+            MenuTheme::LiquidGlass => {
+                f.card_fx = CardFx::GlassLens;
+                f.button_fx = ButtonFx::GlassRim;
+            }
+            MenuTheme::StudioLight => {
+                f.raytraced_lighting = true;
+            }
+            MenuTheme::TactilePlastic => {
+                f.card_fx = CardFx::Plastic;
+                f.button_fx = ButtonFx::PlasticCap;
+            }
+            MenuTheme::NeonOverdrive => {
+                f.card_fx = CardFx::NeonGlow;
+                f.button_fx = ButtonFx::NeonAura;
+                f.glow_intensity = 0.90;
+                f.glow_radius = 15.0;
+            }
+            MenuTheme::SolarEmber => {
+                f.button_fx = ButtonFx::Shimmer;
+            }
+            _ => {}
+        }
+        f
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
@@ -56,6 +153,7 @@ pub struct ThemePalette {
     pub button_slant: f32,
     pub card_blur: f32,
     pub hud_blur: f32,
+    pub fx: FxTuning,
 }
 
 #[inline]
@@ -123,6 +221,7 @@ impl MenuTheme {
                 button_slant: 0.0,
                 card_blur: 0.0,
                 hud_blur: 8.0,
+                fx: FxTuning::for_theme(self),
             },
 
             // 2. LIQUID GLASS — MeshGradient + Aurora + Refractive Lens + FlutedGlass + backdrop_blur
@@ -177,6 +276,7 @@ impl MenuTheme {
                 button_slant: 0.0,
                 card_blur: 14.0,
                 hud_blur: 16.0,
+                fx: FxTuning::for_theme(self),
             },
 
             // 3. STUDIO LIGHT — Real-time rune-light cursor lamp, SDF soft shadows, bevel highlights & GI
@@ -231,6 +331,7 @@ impl MenuTheme {
                 button_slant: 0.0,
                 card_blur: 0.0,
                 hud_blur: 6.0,
+                fx: FxTuning::for_theme(self),
             },
 
             // 4. TACTILE PLASTIC — Braun / Teenage Engineering GGX matte & dished moulded keycaps
@@ -285,6 +386,7 @@ impl MenuTheme {
                 button_slant: 0.0,
                 card_blur: 0.0,
                 hud_blur: 0.0,
+                fx: FxTuning::for_theme(self),
             },
 
             // 5. NEON OVERDRIVE — Glow Neon/Aura, Electric charged borders, kinetic slant, elastic springs
@@ -339,6 +441,7 @@ impl MenuTheme {
                 button_slant: -0.075,
                 card_blur: 0.0,
                 hud_blur: 0.0,
+                fx: FxTuning::for_theme(self),
             },
 
             // 6. RETRO DITHER — Ordered Bayer8 Dither + Halftone print + 0px brutalist sharp terminal
@@ -393,6 +496,7 @@ impl MenuTheme {
                 button_slant: 0.0,
                 card_blur: 0.0,
                 hud_blur: 0.0,
+                fx: FxTuning::for_theme(self),
             },
 
             // 7. SOLAR EMBER — GrainGradient + Lava Metaballs + Shimmer sheen + Breathing Pulse + soft pills
@@ -447,6 +551,7 @@ impl MenuTheme {
                 button_slant: 0.0,
                 card_blur: 12.0,
                 hud_blur: 12.0,
+                fx: FxTuning::for_theme(self),
             },
 
             // 8. MIDNIGHT AMBER — Clean pure Rune uber-quad baseline (zero custom shaders)
@@ -501,6 +606,7 @@ impl MenuTheme {
                 button_slant: 0.0,
                 card_blur: 0.0,
                 hud_blur: 0.0,
+                fx: FxTuning::for_theme(self),
             },
             // The compact recipes share colour derivation but have independent materials,
             // silhouettes, spacing and motion profiles.
@@ -619,6 +725,7 @@ impl MenuTheme {
         p.hover_scale = 1.0 + bounce * 0.1;
         p.press_scale = 0.985 - bounce * 0.12;
         p.press_offset_y = if crisp { 2.0 } else { 0.0 };
+        p.fx = FxTuning::for_theme(self);
         p
     }
 }
@@ -639,7 +746,7 @@ impl GameConfig {
 
 impl ThemePalette {
     pub fn studio_lighting(self) -> bool {
-        self.theme == MenuTheme::StudioLight && self.backdrop == Backdrop::Solid
+        self.fx.raytraced_lighting && self.backdrop == Backdrop::Solid
     }
 
     fn set_accent(&mut self, accent: Color) {
@@ -680,6 +787,93 @@ impl ThemePalette {
             .unwrap_or(self.backdrop_strength)
             .clamp(0., 1.);
         self.fx_speed = t.fx_speed.unwrap_or(self.fx_speed).clamp(0., 3.);
+        if let Some(v) = t.card_fx {
+            self.fx.card_fx = v;
+        }
+        if let Some(v) = t.button_fx {
+            self.fx.button_fx = v;
+        }
+        if let Some(v) = t.metal_alloy {
+            self.fx.metal_alloy = v;
+        }
+        self.fx.metal_flow = t.metal_flow.unwrap_or(self.fx.metal_flow).clamp(0., 1.5);
+        self.fx.metal_tube_width = t
+            .metal_tube_width
+            .unwrap_or(self.fx.metal_tube_width)
+            .clamp(1., 8.);
+        self.fx.metal_iridescence = t
+            .metal_iridescence
+            .unwrap_or(self.fx.metal_iridescence)
+            .clamp(0., 1.);
+        self.fx.metal_dome = t.metal_dome.unwrap_or(self.fx.metal_dome).clamp(0., 1.);
+        self.fx.metal_contrast = t
+            .metal_contrast
+            .unwrap_or(self.fx.metal_contrast)
+            .clamp(0.5, 2.0);
+        self.fx.glass_frost = t.glass_frost.unwrap_or(self.fx.glass_frost).clamp(0., 1.);
+        self.fx.glass_dispersion = t
+            .glass_dispersion
+            .unwrap_or(self.fx.glass_dispersion)
+            .clamp(0., 0.5);
+        self.fx.glass_bevel = t
+            .glass_bevel
+            .unwrap_or(self.fx.glass_bevel)
+            .clamp(4., 32.);
+        self.fx.glass_veil = t.glass_veil.unwrap_or(self.fx.glass_veil).clamp(0., 0.85);
+        self.fx.fluted_rib = t.fluted_rib.unwrap_or(self.fx.fluted_rib).clamp(4., 36.);
+        self.fx.plastic_roughness = t
+            .plastic_roughness
+            .unwrap_or(self.fx.plastic_roughness)
+            .clamp(0.05, 1.0);
+        self.fx.plastic_dome = t
+            .plastic_dome
+            .unwrap_or(self.fx.plastic_dome)
+            .clamp(-0.8, 0.8);
+        self.fx.plastic_bevel = t
+            .plastic_bevel
+            .unwrap_or(self.fx.plastic_bevel)
+            .clamp(1., 16.);
+        self.fx.glow_intensity = t
+            .glow_intensity
+            .unwrap_or(self.fx.glow_intensity)
+            .clamp(0., 2.2);
+        self.fx.glow_radius = t
+            .glow_radius
+            .unwrap_or(self.fx.glow_radius)
+            .clamp(4., 36.);
+        self.fx.electric_amplitude = t
+            .electric_amplitude
+            .unwrap_or(self.fx.electric_amplitude)
+            .clamp(0.5, 12.);
+        if let Some(on) = t.raytraced_lighting {
+            self.fx.raytraced_lighting = on;
+            if on && t.backdrop.is_none() {
+                self.backdrop = Backdrop::Solid;
+            }
+        }
+        self.fx.cursor_lamp = t.cursor_lamp.unwrap_or(self.fx.cursor_lamp);
+        self.fx.gi_enabled = t.gi_enabled.unwrap_or(self.fx.gi_enabled);
+        self.fx.lamp_intensity = t
+            .lamp_intensity
+            .unwrap_or(self.fx.lamp_intensity)
+            .clamp(0., 3.0);
+        self.fx.lamp_height = t
+            .lamp_height
+            .unwrap_or(self.fx.lamp_height)
+            .clamp(20., 180.);
+        self.fx.lamp_radius = t
+            .lamp_radius
+            .unwrap_or(self.fx.lamp_radius)
+            .clamp(4., 50.);
+        self.fx.light_ambient = t
+            .light_ambient
+            .unwrap_or(self.fx.light_ambient)
+            .clamp(0.04, 0.60);
+        self.fx.light_rim = t.light_rim.unwrap_or(self.fx.light_rim).clamp(0., 2.5);
+        self.fx.card_elevation = t
+            .card_elevation
+            .unwrap_or(self.fx.card_elevation)
+            .clamp(2., 18.);
         self.radius_card = t.card_radius.unwrap_or(self.radius_card).clamp(0., 40.);
         if let Some(r) = t.control_radius {
             self.radius_control = r.clamp(0., 24.);

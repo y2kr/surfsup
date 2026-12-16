@@ -3,6 +3,7 @@ pub mod camera;
 pub mod ui_fx;
 mod viewmodel;
 
+pub use bsp_renderer::{EntityRenderState, ZoneOverlayBox};
 pub use camera::CameraUniform;
 
 use crate::level::{Level, MeshVertex};
@@ -23,13 +24,14 @@ const SKY_CLEAR_COLOR: wgpu::Color = wgpu::Color {
     a: 1.0,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct WorldCameraParams {
     pub eye_pos: Vec3,
     pub yaw_deg: f32,
     pub pitch_deg: f32,
     pub fov_y_deg: f32,
-    pub kitsune_alpha: f32,
+    pub entity_states: std::collections::HashMap<u32, EntityRenderState>,
+    pub zone_overlays: Vec<ZoneOverlayBox>,
 }
 
 impl Default for WorldCameraParams {
@@ -39,7 +41,8 @@ impl Default for WorldCameraParams {
             yaw_deg: 0.0,
             pitch_deg: 0.0,
             fov_y_deg: 90.0,
-            kitsune_alpha: 0.0,
+            entity_states: std::collections::HashMap::new(),
+            zone_overlays: Vec::new(),
         }
     }
 }
@@ -473,7 +476,8 @@ impl Renderer {
                     world_cam.fov_y_deg,
                     aspect,
                     ui_time,
-                    world_cam.kitsune_alpha,
+                    &world_cam.entity_states,
+                    &world_cam.zone_overlays,
                 );
             } else {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -587,6 +591,9 @@ mod rune_preview_tests {
                 best_time_secs: 3.390,
                 best_peak_speed: 908.0,
                 completions: 10,
+                best_medal: Some(crate::progression::Medal::Gold),
+                stage_splits: Default::default(),
+                bonus_records: Default::default(),
             },
         );
         records.levels.insert(
@@ -595,6 +602,9 @@ mod rune_preview_tests {
                 best_time_secs: 7.530,
                 best_peak_speed: 1115.0,
                 completions: 4,
+                best_medal: Some(crate::progression::Medal::Silver),
+                stage_splits: Default::default(),
+                bonus_records: Default::default(),
             },
         );
 
@@ -743,6 +753,138 @@ mod rune_preview_tests {
         ui.submit(&gpu.queue, enc);
         let rgba = off.read(&gpu.device);
         let path = format!("{out_dir}/menu_keybinds.png");
+        let _ = rune::render::write_png(Path::new(&path), w, h, &rgba);
+        println!("Rendered {path}");
+    }
+
+    #[test]
+    #[ignore]
+    fn render_ui_lab_previews() {
+        let out_dir = std::env::var("RUNE_PREVIEW_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        let gpu = Gpu::headless();
+        let (w, h) = (1280u32, 720u32);
+        let levels = discover_levels(Path::new("levels"));
+        let mut records = RecordsStore::default();
+        records.levels.insert(
+            "01_single_ramp".to_string(),
+            LevelRecord {
+                best_time_secs: 3.390,
+                best_peak_speed: 908.0,
+                completions: 10,
+                best_medal: Some(crate::progression::Medal::Gold),
+                stage_splits: Default::default(),
+                bonus_records: Default::default(),
+            },
+        );
+        let mut ui = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        let mut ui_fx =
+            super::ui_fx::UiFxCompositor::new(&gpu.adapter, &gpu.device, OFFSCREEN_FORMAT);
+        let off = Offscreen::new(&gpu.device, w, h);
+
+        // 1. UI Lab -> FX section with custom mix-and-match: Aurora backdrop + Gold Liquid Metal tubes + Molten Gold CTAs!
+        let mut cfg = GameConfig::default();
+        cfg.theme = MenuTheme::LiquidMetal;
+        cfg.theme_tuning.insert(
+            MenuTheme::LiquidMetal,
+            crate::config::ThemeTuning {
+                backdrop: Some(crate::config::Backdrop::Aurora),
+                card_fx: Some(crate::config::CardFx::MetalTube),
+                button_fx: Some(crate::config::ButtonFx::MetalFill),
+                metal_alloy: Some(crate::config::MetalAlloy::Gold),
+                metal_tube_width: Some(4.25),
+                metal_iridescence: Some(0.45),
+                card_radius: Some(20.0),
+                surface_opacity: Some(0.72),
+                card_blur: Some(12.0),
+                ..Default::default()
+            },
+        );
+        let mut state = UiState::new(levels.clone(), records.clone(), cfg);
+        state.admin_open = true;
+        state.sidebar_tab = crate::ui::SidebarTab::Tune;
+        let mut rt = Runtime::new(
+            state,
+            ui_view,
+            (w as f32, h as f32),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.track_marks = true;
+        ui.attach_text(&mut rt.text.atlas);
+        rt.frame(0.0);
+        rt.click("sec-FX");
+        rt.frame(0.5);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        ui_fx.render_ui(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            &off.view,
+            OFFSCREEN_FORMAT,
+            (w, h),
+            false,
+            1.4,
+            Some((640.0, 360.0)),
+            &mut ui,
+            &mut rt,
+        );
+        off.copy(&mut enc);
+        ui.submit(&gpu.queue, enc);
+        let rgba = off.read(&gpu.device);
+        let path = format!("{out_dir}/ui_lab_fx.png");
+        let _ = rune::render::write_png(Path::new(&path), w, h, &rgba);
+        println!("Rendered {path}");
+
+        // 2. UI Lab -> Light section with live StudioLight controls!
+        let mut cfg = GameConfig::default();
+        cfg.theme = MenuTheme::StudioLight;
+        cfg.theme_tuning.insert(
+            MenuTheme::StudioLight,
+            crate::config::ThemeTuning {
+                card_elevation: Some(12.0),
+                lamp_intensity: Some(1.95),
+                lamp_height: Some(58.0),
+                light_rim: Some(1.75),
+                ..Default::default()
+            },
+        );
+        let mut state = UiState::new(levels, records, cfg);
+        state.admin_open = true;
+        state.sidebar_tab = crate::ui::SidebarTab::Tune;
+        let mut rt = Runtime::new(
+            state,
+            ui_view,
+            (w as f32, h as f32),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.track_marks = true;
+        ui.attach_text(&mut rt.text.atlas);
+        rt.frame(0.0);
+        rt.click("sec-Light");
+        rt.frame(0.5);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        ui_fx.render_ui(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            &off.view,
+            OFFSCREEN_FORMAT,
+            (w, h),
+            false,
+            1.4,
+            Some((760.0, 320.0)),
+            &mut ui,
+            &mut rt,
+        );
+        off.copy(&mut enc);
+        ui.submit(&gpu.queue, enc);
+        let rgba = off.read(&gpu.device);
+        let path = format!("{out_dir}/ui_lab_light.png");
         let _ = rune::render::write_png(Path::new(&path), w, h, &rgba);
         println!("Rendered {path}");
     }

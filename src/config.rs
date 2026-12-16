@@ -162,8 +162,11 @@ pub enum BindAction {
     TurnLeft,
     TurnRight,
     Restart,
+    SaveCheckpoint,
+    LoadCheckpoint,
     CourseSelect,
     KnifeInspect,
+    KnifeReload,
     KnifeDraw,
     KnifeSlash,
     KnifeStab,
@@ -172,7 +175,7 @@ pub enum BindAction {
 }
 
 impl BindAction {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -183,8 +186,11 @@ impl BindAction {
         Self::TurnLeft,
         Self::TurnRight,
         Self::Restart,
+        Self::SaveCheckpoint,
+        Self::LoadCheckpoint,
         Self::CourseSelect,
         Self::KnifeInspect,
+        Self::KnifeReload,
         Self::KnifeDraw,
         Self::KnifeSlash,
         Self::KnifeStab,
@@ -203,9 +209,12 @@ impl BindAction {
             Self::Crouch => "Crouch",
             Self::TurnLeft => "Turnbind Left",
             Self::TurnRight => "Turnbind Right",
-            Self::Restart => "Instant Restart",
+            Self::Restart => "Restart",
+            Self::SaveCheckpoint => "Save Checkpoint",
+            Self::LoadCheckpoint => "Load Checkpoint",
             Self::CourseSelect => "Course Select Menu",
             Self::KnifeInspect => "Inspect Knife",
+            Self::KnifeReload => "Knife Reload / Cancel",
             Self::KnifeDraw => "Draw Knife",
             Self::KnifeSlash => "Knife Slash",
             Self::KnifeStab => "Knife Stab",
@@ -226,8 +235,11 @@ impl BindAction {
             Self::TurnLeft => "turn_l",
             Self::TurnRight => "turn_r",
             Self::Restart => "restart",
+            Self::SaveCheckpoint => "save_cp",
+            Self::LoadCheckpoint => "load_cp",
             Self::CourseSelect => "courses",
             Self::KnifeInspect => "knife_inspect",
+            Self::KnifeReload => "knife_reload",
             Self::KnifeDraw => "knife_draw",
             Self::KnifeSlash => "knife_slash",
             Self::KnifeStab => "knife_stab",
@@ -250,8 +262,11 @@ pub struct Keybinds {
     pub turn_left: Option<InputBind>,
     pub turn_right: Option<InputBind>,
     pub restart: Option<InputBind>,
+    pub save_checkpoint: Option<InputBind>,
+    pub load_checkpoint: Option<InputBind>,
     pub course_select: Option<InputBind>,
     pub knife_inspect: Option<InputBind>,
+    pub knife_reload: Option<InputBind>,
     pub knife_draw: Option<InputBind>,
     pub knife_slash: Option<InputBind>,
     pub knife_stab: Option<InputBind>,
@@ -272,8 +287,11 @@ impl Default for Keybinds {
             turn_left: Some(InputBind::Key(KeyCode::KeyQ)),
             turn_right: Some(InputBind::Key(KeyCode::KeyE)),
             restart: Some(InputBind::Key(KeyCode::KeyR)),
+            save_checkpoint: Some(InputBind::Key(KeyCode::KeyZ)),
+            load_checkpoint: Some(InputBind::Key(KeyCode::KeyX)),
             course_select: Some(InputBind::Key(KeyCode::KeyM)),
             knife_inspect: Some(InputBind::Key(KeyCode::KeyF)),
+            knife_reload: Some(InputBind::Key(KeyCode::KeyG)),
             knife_draw: Some(InputBind::Key(KeyCode::Digit3)),
             knife_slash: Some(InputBind::Mouse(MouseBind::Left)),
             knife_stab: Some(InputBind::Mouse(MouseBind::Right)),
@@ -296,8 +314,11 @@ impl Keybinds {
             BindAction::TurnLeft => self.turn_left,
             BindAction::TurnRight => self.turn_right,
             BindAction::Restart => self.restart,
+            BindAction::SaveCheckpoint => self.save_checkpoint,
+            BindAction::LoadCheckpoint => self.load_checkpoint,
             BindAction::CourseSelect => self.course_select,
             BindAction::KnifeInspect => self.knife_inspect,
+            BindAction::KnifeReload => self.knife_reload,
             BindAction::KnifeDraw => self.knife_draw,
             BindAction::KnifeSlash => self.knife_slash,
             BindAction::KnifeStab => self.knife_stab,
@@ -318,8 +339,11 @@ impl Keybinds {
             BindAction::TurnLeft => &mut self.turn_left,
             BindAction::TurnRight => &mut self.turn_right,
             BindAction::Restart => &mut self.restart,
+            BindAction::SaveCheckpoint => &mut self.save_checkpoint,
+            BindAction::LoadCheckpoint => &mut self.load_checkpoint,
             BindAction::CourseSelect => &mut self.course_select,
             BindAction::KnifeInspect => &mut self.knife_inspect,
+            BindAction::KnifeReload => &mut self.knife_reload,
             BindAction::KnifeDraw => &mut self.knife_draw,
             BindAction::KnifeSlash => &mut self.knife_slash,
             BindAction::KnifeStab => &mut self.knife_stab,
@@ -552,6 +576,122 @@ impl Backdrop {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CardFx {
+    #[default]
+    Solid,
+    MetalTube,
+    GlassLens,
+    FlutedGlass,
+    Plastic,
+    NeonGlow,
+    Electric,
+}
+
+impl CardFx {
+    pub const ALL: [Self; 7] = [
+        Self::Solid,
+        Self::MetalTube,
+        Self::GlassLens,
+        Self::FlutedGlass,
+        Self::Plastic,
+        Self::NeonGlow,
+        Self::Electric,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::MetalTube => "Liquid Metal Tube",
+            Self::GlassLens => "Liquid Glass Lens",
+            Self::FlutedGlass => "Fluted Glass",
+            Self::Plastic => "Moulded Plastic",
+            Self::NeonGlow => "Neon Glow",
+            Self::Electric => "Electric Border",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ButtonFx {
+    #[default]
+    Solid,
+    MetalTube,
+    MetalFill,
+    PlasticCap,
+    NeonAura,
+    Shimmer,
+    GlassRim,
+}
+
+impl ButtonFx {
+    pub const ALL: [Self; 7] = [
+        Self::Solid,
+        Self::MetalTube,
+        Self::MetalFill,
+        Self::PlasticCap,
+        Self::NeonAura,
+        Self::Shimmer,
+        Self::GlassRim,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::MetalTube => "Metal Tube",
+            Self::MetalFill => "Molten Metal",
+            Self::PlasticCap => "Plastic Keycap",
+            Self::NeonAura => "Neon Aura",
+            Self::Shimmer => "Shimmer Sheen",
+            Self::GlassRim => "Glass Rim",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MetalAlloy {
+    #[default]
+    Chrome,
+    Gold,
+    Rose,
+    Gunmetal,
+    Prism,
+    Obsidian,
+}
+
+impl MetalAlloy {
+    pub const ALL: [Self; 6] = [
+        Self::Chrome,
+        Self::Gold,
+        Self::Rose,
+        Self::Gunmetal,
+        Self::Prism,
+        Self::Obsidian,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chrome => "Chrome",
+            Self::Gold => "Gold",
+            Self::Rose => "Rose Gold",
+            Self::Gunmetal => "Gunmetal",
+            Self::Prism => "Prismatic",
+            Self::Obsidian => "Obsidian",
+        }
+    }
+
+    pub fn index(self) -> f32 {
+        match self {
+            Self::Chrome => 0.0,
+            Self::Gold => 1.0,
+            Self::Rose => 2.0,
+            Self::Gunmetal => 3.0,
+            Self::Prism => 4.0,
+            Self::Obsidian => 5.0,
+        }
+    }
+}
+
 /// Overrides are sparse so unchanged values continue to follow their preset.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -566,6 +706,34 @@ pub struct ThemeTuning {
     pub backdrop: Option<Backdrop>,
     pub backdrop_strength: Option<f32>,
     pub fx_speed: Option<f32>,
+    pub card_fx: Option<CardFx>,
+    pub button_fx: Option<ButtonFx>,
+    pub metal_alloy: Option<MetalAlloy>,
+    pub metal_flow: Option<f32>,
+    pub metal_tube_width: Option<f32>,
+    pub metal_iridescence: Option<f32>,
+    pub metal_dome: Option<f32>,
+    pub metal_contrast: Option<f32>,
+    pub glass_frost: Option<f32>,
+    pub glass_dispersion: Option<f32>,
+    pub glass_bevel: Option<f32>,
+    pub glass_veil: Option<f32>,
+    pub fluted_rib: Option<f32>,
+    pub plastic_roughness: Option<f32>,
+    pub plastic_dome: Option<f32>,
+    pub plastic_bevel: Option<f32>,
+    pub glow_intensity: Option<f32>,
+    pub glow_radius: Option<f32>,
+    pub electric_amplitude: Option<f32>,
+    pub raytraced_lighting: Option<bool>,
+    pub cursor_lamp: Option<bool>,
+    pub gi_enabled: Option<bool>,
+    pub lamp_intensity: Option<f32>,
+    pub lamp_height: Option<f32>,
+    pub lamp_radius: Option<f32>,
+    pub light_ambient: Option<f32>,
+    pub light_rim: Option<f32>,
+    pub card_elevation: Option<f32>,
     pub card_radius: Option<f32>,
     pub control_radius: Option<f32>,
     pub continuous_corners: Option<bool>,
@@ -598,6 +766,7 @@ pub struct GameConfig {
     pub theme_tuning: std::collections::BTreeMap<MenuTheme, ThemeTuning>,
     pub keybinds: Keybinds,
     pub hud: HudSettings,
+    pub css_path: Option<PathBuf>,
 }
 
 impl Default for GameConfig {
@@ -613,6 +782,7 @@ impl Default for GameConfig {
             theme_tuning: Default::default(),
             keybinds: Keybinds::default(),
             hud: HudSettings::default(),
+            css_path: None,
         }
     }
 }

@@ -4,6 +4,8 @@
 "message" "02 - Switchback"
 "author" "surfsup"
 "description" "Three-ramp S-curve: ride blue left, transfer across to teal, switch back onto amber, and glide through the finish arch."
+"tier" "1"
+"platinum_time" "6.40"
 {
 ( -256 -192 1024 ) ( -256 192 1024 ) ( 128 192 1024 ) start_green [ 1 0 0 0 ] [ 0 -1 0 0 ] 0 1 1
 ( -256 -192 960 ) ( 128 -192 960 ) ( 128 192 960 ) platform_dark [ 1 0 0 0 ] [ 0 -1 0 0 ] 0 1 1

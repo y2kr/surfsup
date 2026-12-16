@@ -16,6 +16,8 @@ struct Checkpoint {
     path: PathBuf,
     player: PlayerState,
     paused: bool,
+    #[serde(default)]
+    current_stage: Option<u32>,
 }
 
 impl Checkpoint {
@@ -39,6 +41,7 @@ impl Checkpoint {
         if !(-180.0..=180.0).contains(&p.yaw) {
             p.yaw = (p.yaw + 180.0).rem_euclid(360.0) - 180.0;
         }
+        session.current_stage = self.current_stage;
         session.player = p;
         session.player.needs_categorize = true;
         session.prev_player = session.player.clone();
@@ -63,6 +66,7 @@ impl SurfApp {
             path: session.level.path.clone(),
             player,
             paused: self.screen == AppScreen::Paused,
+            current_stage: session.current_stage,
         })
     }
 
@@ -70,6 +74,7 @@ impl SurfApp {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        self.pending_restart = None;
         if !point.apply(session) {
             log::warn!("Saved position unavailable, using course spawn");
         }
@@ -191,7 +196,8 @@ mod tests {
         let path = Path::new("levels/01_single_ramp.map");
         let mut session = GameSession::new(load_level(path).unwrap());
         let mut player = session.player.clone();
-        player.origin.z += 96.0;
+        // Move east of the start trigger, which reaches x = 128 and z = 640.
+        player.origin = Vec3::new(192.0, 0.0, 546.0);
         player.velocity = Vec3::new(243.0, -30.0, 61.0);
         player.yaw = 58.25;
         player.pitch = -12.0;
@@ -200,6 +206,7 @@ mod tests {
             path: path.into(),
             player: player.clone(),
             paused: true,
+            kitsune_stage: None,
         })
         .unwrap();
         let point: Checkpoint = serde_json::from_str(&json).unwrap();
@@ -214,6 +221,24 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_in_start_zone_keeps_timer_stopped() {
+        let path = Path::new("levels/01_single_ramp.map");
+        let mut session = GameSession::new(load_level(path).unwrap());
+        let mut player = session.player.clone();
+        player.origin.z += 96.0;
+        let point = Checkpoint {
+            path: path.into(),
+            player,
+            paused: false,
+            kitsune_stage: None,
+        };
+        assert!(point.apply(&mut session));
+        assert!(session.was_in_start_zone);
+        assert_eq!(session.phase, RunPhase::InStartZone);
+        assert_eq!(session.elapsed_secs, 0.0);
+    }
+
+    #[test]
     fn changed_geometry_cannot_restore_player_inside_a_wall() {
         let path = Path::new("levels/01_single_ramp.map");
         let mut session = GameSession::new(load_level(path).unwrap());
@@ -225,6 +250,7 @@ mod tests {
             path: path.into(),
             player,
             paused: false,
+            kitsune_stage: None,
         };
         assert!(!point.apply(&mut session));
         assert_eq!(session.player.origin, spawn);

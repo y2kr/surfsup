@@ -120,6 +120,10 @@ pub(crate) fn step_player_world(
         speed_cropped_duck: false,
     };
 
+    // CPlayerMove::CheckMovingGround (player_command.cpp):
+    // Convert lingering base_velocity into permanent velocity once the player leaves a push/conveyor.
+    check_moving_ground(player, tick_interval);
+
     // CGameMovement::PlayerMove
     check_parameters(player, &mut mv);
     reduce_timers(player, tick_interval);
@@ -158,6 +162,17 @@ fn normalize_yaw(mut yaw: f32) -> f32 {
         yaw += 360.0;
     }
     yaw
+}
+
+/// `CPlayerMove::CheckMovingGround` (`player_command.cpp` / `prediction.cpp`).
+/// Converts environmental `base_velocity` (from `trigger_push` / conveyors) into permanent
+/// player velocity on the first tick `FL_BASEVELOCITY` is no longer refreshed.
+fn check_moving_ground(player: &mut PlayerState, tick_interval: f32) {
+    if !player.has_base_velocity && player.base_velocity != Vec3::ZERO {
+        player.velocity += player.base_velocity * (1.0 + tick_interval * 0.5);
+        player.base_velocity = Vec3::ZERO;
+    }
+    player.has_base_velocity = false;
 }
 
 /// `CGameMovement::CheckParameters` (`gamemovement.cpp:981-1086`).
@@ -244,6 +259,8 @@ fn check_stuck(player: &mut PlayerState, brushes: WorldCollision<'_>) -> bool {
     }
 
     player.velocity = Vec3::ZERO;
+    player.base_velocity = Vec3::ZERO;
+    player.has_base_velocity = false;
     true
 }
 
@@ -428,6 +445,15 @@ fn full_walk_move(
     cmd: &InputCmd,
     tick_interval: f32,
 ) -> MovementPath {
+    if player.in_water {
+        // Source-style water drag & swimming (allows holding Jump to swim up cleanly)
+        let drag = (1.0 - 1.2 * tick_interval).max(0.0);
+        player.velocity *= drag;
+        if cmd.jump {
+            player.velocity.z = player.velocity.z.max(160.0);
+        }
+    }
+
     start_gravity(player, tick_interval);
 
     if cmd.jump {
@@ -513,13 +539,25 @@ fn resolve_surf_landing(
 
 /// `CGameMovement::StartGravity` (`gamemovement.cpp:1246-1265`).
 fn start_gravity(player: &mut PlayerState, tick_interval: f32) {
-    player.velocity.z -= tuned!(gravity, SV_GRAVITY) * 0.5 * tick_interval;
+    let g_scale = if player.in_water {
+        player.gravity_scale * 0.25
+    } else {
+        player.gravity_scale
+    };
+    player.velocity.z -= tuned!(gravity, SV_GRAVITY) * g_scale * 0.5 * tick_interval;
+    player.velocity.z += player.base_velocity.z * tick_interval;
+    player.base_velocity.z = 0.0;
     check_velocity(player);
 }
 
 /// `CGameMovement::FinishGravity` (`gamemovement.cpp:1682-1698`).
 fn finish_gravity(player: &mut PlayerState, tick_interval: f32) {
-    player.velocity.z -= tuned!(gravity, SV_GRAVITY) * tick_interval * 0.5;
+    let g_scale = if player.in_water {
+        player.gravity_scale * 0.25
+    } else {
+        player.gravity_scale
+    };
+    player.velocity.z -= tuned!(gravity, SV_GRAVITY) * g_scale * tick_interval * 0.5;
     check_velocity(player);
 }
 
@@ -779,9 +817,13 @@ fn walk_move(player: &mut PlayerState, brushes: WorldCollision<'_>, mv: &MoveDat
     accelerate(player, wishdir, wishspeed, tuned!(acceleration, SV_ACCELERATE), tick_interval);
     player.velocity.z = 0.0;
 
+    // Add in any base velocity to the current velocity (gamemovement.cpp:1933).
+    let base_vel = player.base_velocity;
+    player.velocity += base_vel;
+
     let spd = player.velocity.length();
     if spd < 1.0 {
-        player.velocity = Vec3::ZERO;
+        player.velocity = -base_vel;
         return;
     }
 
@@ -798,15 +840,18 @@ fn walk_move(player: &mut PlayerState, brushes: WorldCollision<'_>, mv: &MoveDat
     if pm.fraction == 1.0 {
         player.origin = pm.end_pos;
         stay_on_ground(player, brushes);
+        player.velocity -= base_vel;
         return;
     }
 
     if !old_ground {
+        player.velocity -= base_vel;
         return;
     }
 
     step_move(player, brushes, dest, pm, tick_interval);
     stay_on_ground(player, brushes);
+    player.velocity -= base_vel;
 }
 
 /// `CGameMovement::StepMove` (`gamemovement.cpp:1515-1605`).
@@ -922,6 +967,11 @@ fn air_move(
     let (wishdir, wishspeed) = compute_wish(player.yaw, player.pitch, mv);
     let accel = tuned!(air_acceleration, mv.rules.air_acceleration(tick_interval));
     air_accelerate(player, wishdir, wishspeed, accel, tick_interval);
+
+    // Add in any base velocity for the movement sweep, then pull it back out (gamemovement.cpp:1765-1796).
+    let base_vel = player.base_velocity;
+    player.velocity += base_vel;
+
     let first = if brushes.surf_triggers.is_some() && player.velocity.z < 0.0 {
         let end = player.origin + player.velocity * tick_interval;
         let hit = brushes.trace(player.origin, end, player.hull_mins(), player.hull_maxs());
@@ -930,10 +980,12 @@ fn air_move(
         {
             // Trace to the riser before lifting onto the tread. Do not lose
             // horizontal speed to the vertical face, or skip a floor trigger.
-            path.push(player.origin, hit.end_pos, player.velocity);
-            path.push(hit.end_pos, top.end_pos, player.velocity);
+            let stored_vel = player.velocity - base_vel;
+            path.push(player.origin, hit.end_pos, stored_vel);
+            path.push(hit.end_pos, top.end_pos, stored_vel);
             path.landing = Some(top);
             player.origin = top.end_pos;
+            player.velocity -= base_vel;
             player.velocity.z = 0.0;
             return;
         }
@@ -941,7 +993,14 @@ fn air_move(
     } else {
         None
     };
+    let start_sweep_len = path.len;
     try_player_move(player, brushes, first, tick_interval, Some(path));
+    player.velocity -= base_vel;
+    if base_vel != Vec3::ZERO {
+        for sweep in &mut path.sweeps[start_sweep_len..path.len] {
+            sweep.velocity -= base_vel;
+        }
+    }
 }
 
 fn stair_landing(

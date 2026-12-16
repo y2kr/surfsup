@@ -149,6 +149,19 @@ pub struct PlayerState {
     pub needs_categorize: bool,
     pub on_ramp: bool,
     pub ramp_normal: Vec3,
+    #[cfg_attr(feature = "hot-reload", serde(default = "default_gravity_scale"))]
+    pub gravity_scale: f32,
+    #[cfg_attr(feature = "hot-reload", serde(default))]
+    pub in_water: bool,
+    #[cfg_attr(feature = "hot-reload", serde(default))]
+    pub base_velocity: Vec3,
+    #[cfg_attr(feature = "hot-reload", serde(default))]
+    pub has_base_velocity: bool,
+}
+
+#[cfg(feature = "hot-reload")]
+fn default_gravity_scale() -> f32 {
+    1.0
 }
 
 impl PlayerState {
@@ -169,6 +182,10 @@ impl PlayerState {
             needs_categorize: true,
             on_ramp: false,
             ramp_normal: Vec3::ZERO,
+            gravity_scale: 1.0,
+            in_water: false,
+            base_velocity: Vec3::ZERO,
+            has_base_velocity: false,
         }
     }
 

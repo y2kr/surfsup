@@ -1,11 +1,11 @@
-use crate::config::{Backdrop, BindAction, Keybinds, MenuTheme};
+use crate::config::{Backdrop, BindAction, ButtonFx, CardFx, Keybinds, MenuTheme};
 use crate::game::UiAction;
 use crate::level::LevelEntry;
 use crate::physics::{MovementRules, TickRate};
-use crate::ui::format_surf_time;
+use crate::progression::{tier_label, tier_short_label, Medal, MedalTimes, ProgressSnapshot};
 use crate::ui::fx_tags::{fx, lit};
 use crate::ui::theme::ThemePalette;
-use crate::ui::{PauseTab, SidebarTab, UiState};
+use crate::ui::{format_short_time, format_surf_time, medal_color, tier_color, PauseTab, SidebarTab, UiState};
 use rune::tok::{TextStyle, space};
 use rune::{Align, Color, Cursor, El, ScrollSpec, col, effect, el, row, text};
 
@@ -127,17 +127,56 @@ pub fn level_select_view(s: &UiState, p: ThemePalette, hair: f32, width: f32) ->
                             p,
                         )),
                 )
-                .child(secondary_button(
-                    "refresh-btn",
-                    "REFRESH",
-                    88.0,
-                    30.0,
-                    p,
-                    hair,
-                    |s| {
-                        s.pending_action = UiAction::RefreshLevels;
-                    },
-                )),
+                .child(
+                    row()
+                        .key("courses-header-actions")
+                        .center_y()
+                        .gap(8.0)
+                        .child(secondary_button(
+                            "import-file-btn",
+                            "IMPORT MAP",
+                            104.0,
+                            30.0,
+                            p,
+                            hair,
+                            |s| {
+                                s.pending_action = UiAction::ImportFromFilePicker;
+                            },
+                        ))
+                        .child(secondary_button(
+                            "import-gb-btn",
+                            "GAMEBANANA URL",
+                            132.0,
+                            30.0,
+                            p,
+                            hair,
+                            |s| {
+                                s.pending_action = UiAction::ImportFromUrl(String::new());
+                            },
+                        ))
+                        .child(secondary_button(
+                            "css-path-btn",
+                            "CS:S FOLDER",
+                            104.0,
+                            30.0,
+                            p,
+                            hair,
+                            |s| {
+                                s.pending_action = UiAction::PickCssFolder;
+                            },
+                        ))
+                        .child(secondary_button(
+                            "refresh-btn",
+                            "REFRESH",
+                            84.0,
+                            30.0,
+                            p,
+                            hair,
+                            |s| {
+                                s.pending_action = UiAction::RefreshLevels;
+                            },
+                        )),
+                ),
         )
         .child(
             col()
@@ -146,12 +185,12 @@ pub fn level_select_view(s: &UiState, p: ThemePalette, hair: f32, width: f32) ->
                 .min_h(0.0)
                 .w_full()
                 .scroll(ScrollSpec::default())
-                .px(if p.theme == MenuTheme::NeonOverdrive {
+                .px(if matches!(p.fx.card_fx, CardFx::NeonGlow | CardFx::Electric) {
                     12.0
                 } else {
                     4.0
                 })
-                .py(if p.theme == MenuTheme::NeonOverdrive {
+                .py(if matches!(p.fx.card_fx, CardFx::NeonGlow | CardFx::Electric) {
                     8.0
                 } else {
                     4.0
@@ -304,6 +343,121 @@ fn movement_picker(s: &UiState, p: ThemePalette, hair: f32) -> El {
         .child(rates)
 }
 
+fn level_progress_pill(prog: ProgressSnapshot, p: ThemePalette, hair: f32) -> El {
+    let stroke = p.stroke(hair);
+    let xp_text = if prog.is_max_level {
+        format!("MAX  •  {} XP", prog.total_xp)
+    } else {
+        format!("{} / {} XP", prog.xp_into_level, prog.xp_for_next_level)
+    };
+    let badge = apply_corners(
+        el().key("lvl-num-badge")
+            .px(8.0)
+            .py(4.0)
+            .fill(p.accent)
+            .child(
+                text(format!("LVL {}", prog.level))
+                    .font(FONT_BIND_KEY)
+                    .color(p.accent_text),
+            ),
+        p.radius_control.min(6.0),
+        p,
+    );
+    let bar = el()
+        .key("lvl-bar-track")
+        .w(118.0)
+        .h(5.0)
+        .radius(2.5)
+        .fill(p.border_strong.alpha(0.45))
+        .clip_rounded(2.5)
+        .child(
+            el().key("lvl-bar-fill")
+                .w_frac(prog.progress_frac)
+                .h_full()
+                .fill(p.accent),
+        );
+    apply_corners(
+        row()
+            .key("header-level-pill")
+            .px(10.0)
+            .py(6.0)
+            .center_y()
+            .gap(10.0)
+            .fill(p.surface)
+            .border(stroke, p.border)
+            .child(badge)
+            .child(
+                col()
+                    .key("lvl-meta")
+                    .gap(4.0)
+                    .child(bar)
+                    .child(text(xp_text).font(FONT_STAT_LABEL).color(p.text_secondary)),
+            ),
+        p.radius_control.min(10.0),
+        p,
+    )
+}
+
+fn medal_targets_row(
+    key_prefix: &str,
+    times: MedalTimes,
+    best_medal: Option<Medal>,
+    p: ThemePalette,
+    hair: f32,
+) -> El {
+    let stroke = p.stroke(hair);
+    let mut r = row().key(format!("{key_prefix}-medals")).center_y().gap(6.0);
+
+    for m in Medal::VISIBLE {
+        let earned = best_medal.is_some_and(|b| b >= m);
+        let col_m = medal_color(m);
+        let pill = apply_corners(
+            el().key(format!("{key_prefix}-m-{}", m.short_label()))
+                .px(7.0)
+                .py(2.5)
+                .fill(if earned {
+                    col_m.alpha(0.18)
+                } else {
+                    p.surface_elevated.alpha(0.75)
+                })
+                .border(
+                    stroke,
+                    if earned { col_m.alpha(0.75) } else { p.border },
+                )
+                .child(
+                    text(format!("{} {}", m.short_label(), format_short_time(times.target_for(m))))
+                        .font(FONT_STAT_LABEL)
+                        .color(if earned { col_m } else { p.text_muted }),
+                ),
+            p.radius_pill.min(6.0),
+            p,
+        );
+        r = r.child(pill);
+    }
+
+    // Hidden Platinum medal: ONLY shown after the player unlocks it on this course!
+    if best_medal == Some(Medal::Platinum) {
+        let col_p = medal_color(Medal::Platinum);
+        let plat_pill = apply_corners(
+            el().key(format!("{key_prefix}-m-PLT"))
+                .px(7.0)
+                .py(2.5)
+                .fill(col_p.alpha(0.20))
+                .border(stroke, col_p.alpha(0.85))
+                .child(
+                    text(format!("PLT {}", format_short_time(times.platinum_secs)))
+                        .font(FONT_STAT_LABEL)
+                        .color(col_p),
+                ),
+            p.radius_pill.min(6.0),
+            p,
+        );
+        r = r.child(plat_pill);
+    }
+
+    r
+}
+
 fn top_header(s: &UiState, p: ThemePalette, hair: f32) -> El {
     let stroke = p.stroke(hair);
 
@@ -348,7 +502,7 @@ fn top_header(s: &UiState, p: ThemePalette, hair: f32) -> El {
     if p.card_blur > 0.0 {
         header_wrap = header_wrap.backdrop_blur(p.card_blur);
     }
-    if p.theme == MenuTheme::StudioLight {
+    if p.studio_lighting() {
         header_wrap = header_wrap.mark(lit::HEADER);
     }
 
@@ -411,7 +565,23 @@ fn top_header(s: &UiState, p: ThemePalette, hair: f32) -> El {
                             .color(p.text_secondary),
                         ),
                 )
-                .child(movement_picker(s, p, hair)),
+                .child(
+                    row()
+                        .key("header-controls")
+                        .center_y()
+                        .gap(10.0)
+                        .child(level_progress_pill(s.records.progress_snapshot(), p, hair))
+                        .child(movement_picker(s, p, hair))
+                        .child(secondary_button(
+                            "open-admin-btn",
+                            if s.admin_open { "HIDE LAB" } else { "UI LAB [F9]" },
+                            104.0,
+                            32.0,
+                            p,
+                            hair,
+                            UiState::toggle_admin,
+                        )),
+                ),
         )
         .child(divider)
 }
@@ -423,8 +593,11 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
         .movement_rules
         .record_key(&entry.id, s.config.tick_rate);
     let rec = s.records.levels.get(&key);
+    let best_medal = s.records.best_medal_for_record(&entry.id, &key);
     let has_record = rec.is_some();
-    let stripe_color = if has_record {
+    let stripe_color = if let Some(m) = best_medal {
+        medal_color(m)
+    } else if has_record {
         p.accent
     } else {
         p.accent_secondary
@@ -487,6 +660,34 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
             .child(text("0 RUNS").font(FONT_STAT_META).color(p.text_muted)),
     };
 
+    let t_col = tier_color(entry.tier);
+    let mut meta_row = row()
+        .key("meta-badges")
+        .center_y()
+        .gap(8.0)
+        .child(
+            text(format!("BY {}", entry.author.to_ascii_uppercase()))
+                .font(FONT_CARD_AUTHOR)
+                .color(p.text_secondary),
+        )
+        .child(apply_corners(
+            el().key("tier-pill")
+                .px(7.0)
+                .py(2.0)
+                .fill(t_col.alpha(0.16))
+                .border(stroke, t_col.alpha(0.65))
+                .child(text(tier_label(entry.tier)).font(FONT_STAT_LABEL).color(t_col)),
+            p.radius_pill.min(6.0),
+            p,
+        ));
+    if entry.stage_count >= 2 {
+        meta_row = meta_row.child(
+            text(format!("{} STAGES", entry.stage_count))
+                .font(FONT_STAT_LABEL)
+                .color(p.text_muted),
+        );
+    }
+
     let mut info_col = col()
         .key("info")
         .grow(1.0)
@@ -499,11 +700,7 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
                 .font(course_title(p))
                 .color(p.text),
         )
-        .child(
-            text(format!("BY {}", entry.author.to_ascii_uppercase()))
-                .font(FONT_CARD_AUTHOR)
-                .color(p.text_secondary),
-        );
+        .child(meta_row);
 
     if !entry.description.is_empty() {
         info_col = info_col.child(
@@ -515,6 +712,17 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
                 .mt(2.0),
         );
     }
+
+    info_col = info_col.child(
+        medal_targets_row(
+            &format!("card-{idx}"),
+            entry.medal_times,
+            best_medal,
+            p,
+            hair,
+        )
+        .mt(4.0),
+    );
 
     let stripe: El = match p.theme {
         MenuTheme::LiquidMetal => effect(fx::LIQUID_METAL)
@@ -550,7 +758,7 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
     card = apply_corners(card, p.radius_card, p);
     card = apply_border(card, stroke, p.border, p, true);
 
-    if p.theme == MenuTheme::StudioLight {
+    if p.studio_lighting() {
         card = card.mark(lit::CARD);
     }
 
@@ -558,13 +766,18 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
     if p.card_blur > 0.0 {
         card = card.backdrop_blur(p.card_blur);
     }
-    match p.theme {
-        MenuTheme::LiquidGlass => {
+    match p.fx.card_fx {
+        CardFx::GlassLens => {
             card = card.child(
                 effect(fx::LENS)
                     .key(format!("glass-card-lens-{idx}"))
                     .dim((p.surface.a / 0.42).min(1.0))
-                    .effect_data([0.52, 14.0, 0.16, 0.50])
+                    .effect_data([
+                        p.fx.glass_frost,
+                        p.fx.glass_bevel,
+                        p.fx.glass_dispersion,
+                        p.fx.glass_veil,
+                    ])
                     .effect_backdrop(true)
                     .absolute(0.0, 0.0)
                     .w_full()
@@ -573,12 +786,18 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
                     .inert(),
             );
         }
-        MenuTheme::TactilePlastic => {
+        CardFx::FlutedGlass => {
             card = card.child(
-                effect(fx::PLASTIC)
-                    .key(format!("plastic-card-bg-{idx}"))
-                    .dim(p.surface.a)
-                    .effect_data([7.0, 0.72, 0.14, 7.0])
+                effect(fx::FLUTED_GLASS)
+                    .key(format!("fluted-card-{idx}"))
+                    .dim((p.surface.a / 0.42).min(1.0))
+                    .effect_data([
+                        p.fx.fluted_rib,
+                        (p.fx.fluted_rib * 0.65).clamp(4.0, 22.0),
+                        p.fx.glass_frost,
+                        p.fx.glass_dispersion,
+                    ])
+                    .effect_backdrop(true)
                     .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
@@ -586,12 +805,36 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
                     .inert(),
             );
         }
-        MenuTheme::NeonOverdrive => {
+        CardFx::Plastic => {
+            card = card.child(
+                effect(fx::PLASTIC)
+                    .key(format!("plastic-card-bg-{idx}"))
+                    .dim(p.surface.a)
+                    .effect_data([
+                        7.0,
+                        p.fx.plastic_roughness,
+                        p.fx.plastic_dome,
+                        p.fx.plastic_bevel,
+                    ])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+        }
+        CardFx::NeonGlow => {
+            let bleed = (p.fx.glow_radius + 6.0).clamp(10.0, 42.0);
             card = card.child(
                 effect(fx::GLOW)
                     .key(format!("neon-card-glow-{idx}"))
-                    .effect_data([1.0, if has_record { 2.0 } else { 1.0 }, 0.72, 14.0])
-                    .effect_bleed(18.0)
+                    .effect_data([
+                        1.0,
+                        if has_record { -1.0 } else { 100.0 },
+                        p.fx.glow_intensity,
+                        p.fx.glow_radius,
+                    ])
+                    .effect_bleed(bleed)
                     .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
@@ -602,8 +845,8 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
                 card = card.child(
                     effect(fx::ELECTRIC)
                         .key(format!("neon-card-elec-{idx}"))
-                        .effect_data([0.85, 3.0, 1.0, 1.0])
-                        .effect_bleed(14.0)
+                        .effect_data([p.fx.glow_intensity, p.fx.electric_amplitude, 1.0, -1.0])
+                        .effect_bleed(16.0)
                         .absolute(0.0, 0.0)
                         .w_full()
                         .h_full()
@@ -612,7 +855,20 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
                 );
             }
         }
-        _ => {}
+        CardFx::Electric => {
+            card = card.child(
+                effect(fx::ELECTRIC)
+                    .key(format!("elec-card-{idx}"))
+                    .effect_data([p.fx.glow_intensity, p.fx.electric_amplitude, 0.0, -1.0])
+                    .effect_bleed(18.0)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+        }
+        CardFx::Solid | CardFx::MetalTube => {}
     }
 
     // For themes that don't bleed outer glows past bounds, clip the left stripe cleanly to rounded corners
@@ -654,12 +910,12 @@ fn course_card(s: &UiState, entry: &LevelEntry, idx: usize, p: ThemePalette, hai
     card = card.child(inner_row);
 
     // LiquidMetal: flowing 3D chrome/gold tube border ON TOP of the card perimeter!
-    if p.theme == MenuTheme::LiquidMetal {
-        let preset = if has_record { 4.0 } else { 3.0 }; // iridescent chrome vs gunmetal
+    if p.fx.card_fx == CardFx::MetalTube {
+        let preset = p.fx.metal_alloy.index();
         card = card.child(
             effect(fx::LIQUID_METAL)
                 .key(format!("metal-card-tube-{idx}"))
-                .effect_data([preset, 2.8, 0.75, 0.0])
+                .effect_data([preset, p.fx.metal_tube_width, p.fx.metal_flow, 0.0])
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
@@ -782,7 +1038,16 @@ pub(super) fn game_settings(s: &UiState, p: ThemePalette, hair: f32) -> El {
                 ))
                 .child(keybind_summary_row(
                     &kb.display(BindAction::Restart),
-                    "INSTANT RESTART",
+                    "RESTART",
+                    p,
+                ))
+                .child(keybind_summary_row(
+                    &format!(
+                        "{} / {}",
+                        kb.display(BindAction::SaveCheckpoint),
+                        kb.display(BindAction::LoadCheckpoint)
+                    ),
+                    "SAVE / LOAD CP",
                     p,
                 ))
                 .child(keybind_summary_row(
@@ -1035,6 +1300,50 @@ pub(super) fn pause_panel(
                             p,
                             hair,
                         )),
+                )
+                .child(
+                    row()
+                        .key("pause-medals-row")
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .px(12.0)
+                        .py(8.0)
+                        .radius(p.radius_control.min(10.0))
+                        .fill(p.surface)
+                        .border(stroke, p.border)
+                        .child(
+                            row()
+                                .key("pause-tier-medals")
+                                .center_y()
+                                .gap(8.0)
+                                .child(
+                                    text(tier_short_label(h.tier))
+                                        .font(FONT_BIND_KEY)
+                                        .color(tier_color(h.tier)),
+                                )
+                                .child(medal_targets_row(
+                                    "pause",
+                                    h.medal_times,
+                                    h.best_medal,
+                                    p,
+                                    hair,
+                                )),
+                        )
+                        .child(
+                            text(if h.player_progress.is_max_level {
+                                format!("LVL {} MAX", h.player_progress.level)
+                            } else {
+                                format!(
+                                    "LVL {}  •  {}/{} XP",
+                                    h.player_progress.level,
+                                    h.player_progress.xp_into_level,
+                                    h.player_progress.xp_for_next_level
+                                )
+                            })
+                            .font(FONT_STAT_LABEL)
+                            .color(p.text_secondary),
+                        ),
                 );
             }
 
@@ -1042,10 +1351,11 @@ pub(super) fn pause_panel(
                 "COURSE SELECT [{}]",
                 s.config.keybinds.display(BindAction::CourseSelect)
             );
-            let restart_label = format!(
-                "RESTART [{}]",
-                s.config.keybinds.display(BindAction::Restart)
-            );
+            let restart_label = if snap.is_some_and(|h| h.stage_label.is_some()) {
+                "RESTART MAP".to_string()
+            } else {
+                format!("RESTART [{}]", s.config.keybinds.display(BindAction::Restart))
+            };
 
             panel.child(
                 col()
@@ -1092,6 +1402,17 @@ pub(super) fn pause_panel(
                                 },
                             )),
                     )
+                    .child(secondary_button_flex(
+                        "zone-editor-btn",
+                        "3D ZONE EDITOR [F6]",
+                        36.0,
+                        p,
+                        hair,
+                        |s| {
+                            s.listening_bind = None;
+                            s.pending_action = UiAction::ToggleZoneEditor;
+                        },
+                    ))
                     .child(danger_button(
                         "quit-btn",
                         "QUIT TO DESKTOP",
@@ -1297,13 +1618,18 @@ pub(super) fn pause_panel(
     if p.card_blur > 0.0 {
         card = card.backdrop_blur(p.card_blur);
     }
-    match p.theme {
-        MenuTheme::LiquidGlass => {
+    match p.fx.card_fx {
+        CardFx::GlassLens => {
             card = card.child(
                 effect(fx::LENS)
                     .key("pause-glass-lens")
                     .dim((p.surface.a / 0.42).min(1.0))
-                    .effect_data([0.65, 18.0, 0.20, 0.56])
+                    .effect_data([
+                        p.fx.glass_frost,
+                        p.fx.glass_bevel,
+                        p.fx.glass_dispersion,
+                        p.fx.glass_veil,
+                    ])
                     .effect_backdrop(true)
                     .absolute(0.0, 0.0)
                     .w_full()
@@ -1312,12 +1638,36 @@ pub(super) fn pause_panel(
                     .inert(),
             );
         }
-        MenuTheme::TactilePlastic => {
+        CardFx::FlutedGlass => {
+            card = card.child(
+                effect(fx::FLUTED_GLASS)
+                    .key("pause-fluted-bg")
+                    .dim((p.surface.a / 0.42).min(1.0))
+                    .effect_data([
+                        p.fx.fluted_rib,
+                        (p.fx.fluted_rib * 0.65).clamp(4.0, 22.0),
+                        p.fx.glass_frost,
+                        p.fx.glass_dispersion,
+                    ])
+                    .effect_backdrop(true)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(p.radius_card)
+                    .inert(),
+            );
+        }
+        CardFx::Plastic => {
             card = card.child(
                 effect(fx::PLASTIC)
                     .key("pause-plastic-bg")
                     .dim(p.surface.a)
-                    .effect_data([7.0, 0.74, 0.14, 8.0])
+                    .effect_data([
+                        7.0,
+                        p.fx.plastic_roughness,
+                        p.fx.plastic_dome,
+                        p.fx.plastic_bevel,
+                    ])
                     .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
@@ -1325,26 +1675,14 @@ pub(super) fn pause_panel(
                     .inert(),
             );
         }
-        MenuTheme::StudioLight => {
-            card = card.child(
-                effect(fx::GLOW)
-                    .key("pause-lit-glow")
-                    .effect_data([0.0, 5.0, 0.65, 22.0])
-                    .effect_bleed(24.0)
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .radius(p.radius_card)
-                    .inert(),
-            );
-        }
-        MenuTheme::NeonOverdrive => {
+        CardFx::NeonGlow | CardFx::Electric => {
+            let bleed = (p.fx.glow_radius + 8.0).clamp(12.0, 44.0);
             card = card
                 .child(
                     effect(fx::GLOW)
                         .key("pause-neon-glow")
-                        .effect_data([2.0, 2.0, 0.90, 18.0])
-                        .effect_bleed(22.0)
+                        .effect_data([2.0, -1.0, p.fx.glow_intensity, p.fx.glow_radius])
+                        .effect_bleed(bleed)
                         .absolute(0.0, 0.0)
                         .w_full()
                         .h_full()
@@ -1354,8 +1692,8 @@ pub(super) fn pause_panel(
                 .child(
                     effect(fx::ELECTRIC)
                         .key("pause-neon-elec")
-                        .effect_data([0.85, 3.0, 1.0, 1.0])
-                        .effect_bleed(14.0)
+                        .effect_data([p.fx.glow_intensity, p.fx.electric_amplitude, 1.0, -1.0])
+                        .effect_bleed(16.0)
                         .absolute(0.0, 0.0)
                         .w_full()
                         .h_full()
@@ -1363,7 +1701,21 @@ pub(super) fn pause_panel(
                         .inert(),
                 );
         }
-        _ => {}
+        CardFx::Solid | CardFx::MetalTube => {
+            if p.studio_lighting() {
+                card = card.child(
+                    effect(fx::GLOW)
+                        .key("pause-lit-glow")
+                        .effect_data([0.0, 5.0, 0.65, 22.0])
+                        .effect_bleed(24.0)
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .radius(p.radius_card)
+                        .inert(),
+                );
+            }
+        }
     }
 
     card = card
@@ -1371,11 +1723,16 @@ pub(super) fn pause_panel(
         .child(el().key("pause-sep").w_full().h(hair).fill(p.separator))
         .child(body);
 
-    if p.theme == MenuTheme::LiquidMetal {
+    if p.fx.card_fx == CardFx::MetalTube {
         card = card.child(
             effect(fx::LIQUID_METAL)
                 .key("pause-metal-tube")
-                .effect_data([0.0, 3.2, 0.80, 0.0])
+                .effect_data([
+                    p.fx.metal_alloy.index(),
+                    p.fx.metal_tube_width,
+                    p.fx.metal_flow,
+                    0.0,
+                ])
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
@@ -1575,12 +1932,14 @@ fn primary_button(
             button.w_full()
         };
     }
-    let btn_fill = match p.theme {
-        MenuTheme::LiquidMetal => Color::srgb_u8(20, 22, 28),
+    let btn_fill = match p.fx.button_fx {
+        ButtonFx::MetalTube => Color::srgb_u8(20, 22, 28),
+        ButtonFx::MetalFill | ButtonFx::PlasticCap => Color::TRANSPARENT,
         _ => p.accent,
     };
-    let label_color = match p.theme {
-        MenuTheme::LiquidMetal => p.accent,
+    let label_color = match p.fx.button_fx {
+        ButtonFx::MetalTube => p.accent,
+        ButtonFx::MetalFill => Color::srgb_u8(12, 14, 18),
         _ => p.accent_text,
     };
 
@@ -1589,10 +1948,10 @@ fn primary_button(
         .h(height)
         .center()
         .fill(btn_fill)
-        .hover(if p.theme == MenuTheme::LiquidMetal {
-            Color::srgb_u8(30, 33, 42)
-        } else {
-            p.accent_hover
+        .hover(match p.fx.button_fx {
+            ButtonFx::MetalTube => Color::srgb_u8(30, 33, 42),
+            ButtonFx::MetalFill | ButtonFx::PlasticCap => Color::WHITE.alpha(0.14),
+            _ => p.accent_hover,
         })
         .press(btn_fill)
         .cursor(Cursor::Pointer)
@@ -1603,18 +1962,22 @@ fn primary_button(
     if p.button_slant.abs() > 0.001 {
         b = b.slant(p.button_slant);
     }
-    if p.theme == MenuTheme::StudioLight {
+    if p.studio_lighting() {
         b = b.mark(lit::EMISSIVE);
     }
 
-    // Theme-specific GPU FX on the primary CTA
-    match p.theme {
-        MenuTheme::LiquidMetal => {
-            // Molten 3D gold liquid-metal tube frame around a dark obsidian core for 100% crisp text
+    // Live-tunable GPU FX on the primary CTA
+    match p.fx.button_fx {
+        ButtonFx::MetalTube => {
             b = b.child(
                 effect(fx::LIQUID_METAL)
                     .key("btn-metal-tube")
-                    .effect_data([1.0, 3.4, 0.9, 1.0])
+                    .effect_data([
+                        p.fx.metal_alloy.index(),
+                        (p.fx.metal_tube_width + 0.6).min(8.0),
+                        p.fx.metal_flow,
+                        1.0,
+                    ])
                     .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
@@ -1622,12 +1985,28 @@ fn primary_button(
                     .inert(),
             );
         }
-        MenuTheme::TactilePlastic => {
-            // Glossy vermilion moulded hardware keycap
+        ButtonFx::MetalFill => {
+            b = b.child(
+                effect(fx::LIQUID_METAL)
+                    .key("btn-metal-fill")
+                    .effect_data([p.fx.metal_alloy.index(), 0.0, p.fx.metal_flow, 1.0])
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(rad)
+                    .inert(),
+            );
+        }
+        ButtonFx::PlasticCap => {
             b = b.child(
                 effect(fx::PLASTIC)
                     .key("btn-plastic-cap")
-                    .effect_data([6.0, 0.24, 0.36, 5.0])
+                    .effect_data([
+                        6.0,
+                        (p.fx.plastic_roughness * 0.45).clamp(0.05, 1.0),
+                        p.fx.plastic_dome.max(0.24),
+                        (p.fx.plastic_bevel * 0.75).clamp(2.0, 10.0),
+                    ])
                     .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
@@ -1635,13 +2014,13 @@ fn primary_button(
                     .inert(),
             );
         }
-        MenuTheme::NeonOverdrive => {
-            // Flowing 3-color Aura neon glow around the slanted CTA
+        ButtonFx::NeonAura => {
+            let bleed = (p.fx.glow_radius + 4.0).clamp(10.0, 38.0);
             b = b.child(
                 effect(fx::GLOW)
                     .key("btn-neon-aura")
-                    .effect_data([2.0, 2.0, 1.05, 14.0])
-                    .effect_bleed(16.0)
+                    .effect_data([2.0, -1.0, p.fx.glow_intensity, p.fx.glow_radius])
+                    .effect_bleed(bleed)
                     .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
@@ -1649,8 +2028,7 @@ fn primary_button(
                     .inert(),
             );
         }
-        MenuTheme::SolarEmber => {
-            // Sweeping specular shimmer sheen across the ember pill
+        ButtonFx::Shimmer => {
             b = b.child(
                 effect(fx::SHIMMER)
                     .key("btn-ember-shimmer")
@@ -1662,10 +2040,10 @@ fn primary_button(
                     .inert(),
             );
         }
-        MenuTheme::LiquidGlass => {
+        ButtonFx::GlassRim => {
             b = b.border_gradient(1.0, Color::WHITE.alpha(0.65), Color::WHITE.alpha(0.18));
         }
-        _ => {}
+        ButtonFx::Solid => {}
     }
 
     b = b.child(text(label).font(FONT_BUTTON).color(label_color));
@@ -1708,7 +2086,7 @@ fn secondary_button(
         .on_press(on_press);
     b = apply_corners(b, rad, p);
     b = apply_tactile(b, p);
-    if p.theme == MenuTheme::StudioLight {
+    if p.studio_lighting() {
         b = b.mark(lit::CONTROL);
     }
     if p.theme == MenuTheme::TactilePlastic {
@@ -1792,6 +2170,28 @@ fn danger_button(
         .child(text(label).font(FONT_BUTTON).color(p.negative));
     b = apply_corners(b, p.radius_control, p);
     apply_tactile(b, p)
+}
+
+pub fn info_toast(msg: &str, p: ThemePalette) -> El {
+    row()
+        .key("info-toast-wrap")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .items_end()
+        .justify_center()
+        .pb(space::S6)
+        .inert()
+        .child(apply_corners(
+            el().key("info-toast")
+                .px(16.0)
+                .py(10.0)
+                .fill(p.surface_elevated)
+                .border(1.0, p.accent)
+                .child(text(msg.to_string()).font(FONT_LABEL).color(p.text)),
+            p.radius_control.min(12.0),
+            p,
+        ))
 }
 
 pub fn error_toast(err: &str, p: ThemePalette) -> El {

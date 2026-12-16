@@ -6,6 +6,8 @@
 "message" "03 - Airstrafe Tutorial"
 "author" "surfsup"
 "description" "Four guided jumps. Learn to coast, turn left and right, then switch midair. Each jump has a checkpoint."
+"tier" "1"
+"platinum_time" "7.10"
 // Coast deck
 {
 ( -512 -112 384 ) ( -512 112 384 ) ( 0 112 384 ) hex_384c66 [ 1 0 0 0 ] [ 0 -1 0 0 ] 0 1 1

@@ -5,6 +5,7 @@ mod knife;
 pub mod level;
 pub mod persistence;
 pub mod physics;
+pub mod progression;
 pub mod renderer;
 pub mod ui;
 
